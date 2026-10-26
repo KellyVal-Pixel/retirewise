@@ -107,7 +107,7 @@ if st.button("Get AI explanation"):
     with st.spinner("Thinking..."):
         exp = api_post("/explain", {"inputs": baseline, "result": result})
     if exp:
-        st.info(exp["explanation"])
+        st.info(exp["explanation"].replace("$", "\\$"))
 
 # ---- Save scenarios (PostgreSQL) ----
 st.subheader("6. Save this scenario")
@@ -124,60 +124,87 @@ try:
 except httpx.HTTPError:
     pass
 
-# ---- Ask RetireWise: AI chat assistant with memory ----
-# Same pattern as the workshop's chat_with_memory example: history lives in
-# st.session_state, and the WHOLE conversation is sent each turn so the
-# assistant remembers earlier questions.
-st.subheader("7. Ask RetireWise")
-st.caption("Ask questions about your projection. Educational only, not financial advice.")
+# ---- Ask RetireWise: floating chat widget ----
+# A chat bubble pinned to the bottom-right corner that opens a small chat
+# window. Same memory pattern as the workshop's chat_with_memory example:
+# the conversation lives in st.session_state and the whole history is sent
+# each turn. Replies are scripted and offline ("sample" mode), so no API key
+# is needed. To use OpenAI later, change CHAT_MODE to "live" or "auto".
+CHAT_MODE = "sample"
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+st.session_state.setdefault("messages", [])
+st.session_state.setdefault("chat_error", None)
 
-c1, c2, c3 = st.columns([2, 2, 1])
-style = c1.radio("Answer style", ["simple", "detailed"], horizontal=True,
-                 format_func=str.capitalize)
-mode = c2.selectbox("Response mode", ["auto", "sample", "live"],
-                    format_func={"auto": "Auto (live if API key is set)",
-                                 "sample": "Sample (scripted, offline)",
-                                 "live": "Live (OpenAI)"}.get)
-if c3.button("Clear chat"):
-    st.session_state.messages = []
-    st.rerun()
 
-# Re-draw the conversation on every rerun
-for m in st.session_state.messages:
-    with st.chat_message(m["role"]):
-        st.markdown(m["content"])
-        if m["role"] == "assistant":
-            st.caption(f"{m['mode']} reply")
-
-if prompt := st.chat_input("e.g. Am I on track? Am I getting my full employer match?"):
+def send_chat():
+    """Runs when the user submits a question. Saves the turn only if it succeeds."""
+    prompt = st.session_state.chat_prompt
+    if not prompt or not prompt.strip():
+        return
     history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
     payload = {"messages": (history + [{"role": "user", "content": prompt}])[-40:],
-               "inputs": baseline, "style": style, "mode": mode}
-    with st.chat_message("user"):
-        st.markdown(prompt)
-    with st.chat_message("assistant"):
-        with st.spinner("Thinking..."):
-            try:
-                r = httpx.post(f"{API_URL}/chat", json=payload, timeout=90)
-                r.raise_for_status()
-                data = r.json()
-            except httpx.HTTPStatusError as exc:
-                detail = exc.response.json().get("detail", "Request failed")
-                if isinstance(detail, list):  # validation errors come back as a list
-                    detail = detail[0].get("msg", "Invalid request")
-                data, error = None, str(detail)
-            except httpx.HTTPError as exc:
-                data, error = None, f"Couldn't reach the RetireWise API ({exc.__class__.__name__})."
-    if data:
-        # Only save the turn once it succeeded, so a failed request never
-        # wipes or corrupts the earlier conversation.
-        st.session_state.messages += [
-            {"role": "user", "content": prompt},
-            {"role": "assistant", "content": data["reply"], "mode": data["mode"]},
-        ]
-        st.rerun()
-    else:
-        st.error(error)
+               "inputs": baseline, "mode": CHAT_MODE}
+    try:
+        r = httpx.post(f"{API_URL}/chat", json=payload, timeout=90)
+        r.raise_for_status()
+        reply = r.json()["reply"]
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.json().get("detail", "Request failed")
+        if isinstance(detail, list):  # validation errors come back as a list
+            detail = detail[0].get("msg", "Invalid request")
+        st.session_state.chat_error = str(detail)
+        return
+    except httpx.HTTPError as exc:
+        st.session_state.chat_error = f"Couldn't reach the RetireWise API ({exc.__class__.__name__})."
+        return
+    # A failed request never reaches this line, so it can't wipe the conversation.
+    st.session_state.chat_error = None
+    st.session_state.messages += [{"role": "user", "content": prompt},
+                                  {"role": "assistant", "content": reply}]
+
+
+def clear_chat():
+    st.session_state.messages = []
+    st.session_state.chat_error = None
+
+
+# Pin the chat bubble to the bottom-right corner of the page
+st.markdown("""
+<style>
+.st-key-chat_widget {
+    position: fixed;
+    bottom: 1.5rem;
+    right: 1.5rem;
+    z-index: 1000;
+    width: auto !important;
+}
+.st-key-chat_widget button {
+    border-radius: 999px;
+    padding: 0.6rem 1.1rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+</style>
+""", unsafe_allow_html=True)
+
+widget = st.popover("💬 Ask RetireWise", type="primary", key="chat_widget",
+                    on_change="rerun", width=380)
+with widget:
+    st.markdown("**Ask RetireWise**")
+    st.caption("Questions about your projection. Educational only, not financial advice.")
+
+    history_box = st.container(height=320)
+    with history_box:
+        if not st.session_state.messages:
+            with st.chat_message("assistant"):
+                st.markdown("Hi! Try asking: *Am I on track?* or "
+                            "*Am I getting my full employer match?*")
+        for m in st.session_state.messages:
+            with st.chat_message(m["role"]):
+                # Escape "$" so amounts like $757,822 aren't treated as math formulas
+                st.markdown(m["content"].replace("$", "\\$"))
+
+    if st.session_state.chat_error:
+        st.error(st.session_state.chat_error)
+
+    st.chat_input("Ask a question...", key="chat_prompt", on_submit=send_chat)
+    st.button("Clear chat", on_click=clear_chat, type="tertiary")
