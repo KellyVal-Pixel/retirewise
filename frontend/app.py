@@ -101,9 +101,9 @@ if comparison:
     })
     st.line_chart(chart)
 
-# ---- Step 6: AI explanation ----
+# ---- Step 6: Explanation ----
 st.subheader("5. Explain my results")
-if st.button("Get AI explanation"):
+if st.button("Explain my results"):
     with st.spinner("Thinking..."):
         exp = api_post("/explain", {"inputs": baseline, "result": result})
     if exp:
@@ -127,10 +127,8 @@ except httpx.HTTPError:
 # ---- Ask RetireWise: floating chat widget ----
 # A chat bubble pinned to the bottom-right corner that opens a small chat
 # window. Same memory pattern as the workshop's chat_with_memory example:
-# the conversation lives in st.session_state and the whole history is sent
-# each turn. Replies are scripted and offline ("sample" mode), so no API key
-# is needed. To use OpenAI later, change CHAT_MODE to "live" or "auto".
-CHAT_MODE = "sample"
+# the conversation lives in st.session_state and is sent each turn.
+# Replies are scripted and run offline, so no API key is needed.
 
 st.session_state.setdefault("messages", [])
 st.session_state.setdefault("chat_error", None)
@@ -143,7 +141,7 @@ def send_chat():
         return
     history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
     payload = {"messages": (history + [{"role": "user", "content": prompt}])[-40:],
-               "inputs": baseline, "mode": CHAT_MODE}
+               "inputs": baseline}
     try:
         r = httpx.post(f"{API_URL}/chat", json=payload, timeout=90)
         r.raise_for_status()

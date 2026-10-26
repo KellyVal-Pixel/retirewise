@@ -10,7 +10,7 @@ Streamlit (prototype front end)   ← later replaced by React/Next.js
         ▼
 FastAPI back end  (backend/main.py)
    ├── Python calculation engine   (backend/calculator.py)
-   ├── OpenAI API                  (backend/ai.py)
+   ├── Rule-based assistant        (backend/ai.py)
    └── PostgreSQL database         (backend/database.py, via SQLAlchemy)
         │
         ▼
@@ -20,6 +20,11 @@ FastAPI back end  (backend/main.py)
 Because Streamlit talks to FastAPI over HTTP instead of importing the code directly,
 the back end you build now is exactly the one the React/Next.js front end will use later.
 
+**Note on the AI component:** the proposal's architecture lists the OpenAI API. This
+prototype replaces it with a rule-based assistant that runs offline, so it needs no API
+key and costs nothing. Explanations and chat replies are templates filled in with each
+user's own numbers.
+
 ## Project layout
 
 ```
@@ -28,7 +33,7 @@ retirewise/
 │   ├── main.py          FastAPI endpoints
 │   ├── calculator.py    Retirement math (pure Python, easy to test)
 │   ├── schemas.py       Pydantic models that validate requests
-│   ├── ai.py            OpenAI explanation + offline fallback
+│   ├── ai.py            Rule-based explanations and chat replies (offline)
 │   └── database.py      SQLAlchemy models; PostgreSQL or SQLite
 ├── frontend/
 │   └── app.py           Streamlit UI following Figure 2
@@ -76,11 +81,10 @@ changing `requirements.txt` or the `Dockerfile`.
 | Stop | `docker compose down` |
 | Stop and wipe the database | `docker compose down -v` |
 
-To use OpenAI, put `OPENAI_API_KEY=sk-...` in `.env`; Compose reads it automatically.
 The database URL is already set inside `docker-compose.yml`, so you don't need
 `DATABASE_URL` in `.env` when using Docker.
 
-If you'd rather not use Docker, follow Steps 1–8 below to run it directly with Python.
+If you'd rather not use Docker, follow Steps 1–7 below to run it directly with Python.
 
 ---
 
@@ -100,8 +104,8 @@ pip install -r requirements.txt
 cp .env.example .env        # Windows: copy .env.example .env
 ```
 
-Both `DATABASE_URL` and `OPENAI_API_KEY` are optional. If left blank the app uses a
-local SQLite file and a rule-based explanation, so you can run it immediately.
+`DATABASE_URL` is optional. If left blank the app uses a local SQLite file, so you
+can run it immediately.
 
 ## Step 2 — Put it on GitHub
 
@@ -128,7 +132,7 @@ git push -u origin feature/social-security-estimate
 # open a Pull Request on GitHub
 ```
 
-`.gitignore` keeps your `.env` (API keys and database password) out of GitHub.
+`.gitignore` keeps your `.env` (including your database password) out of GitHub.
 The workflow in `.github/workflows/tests.yml` runs all Pytest tests automatically
 on every push and pull request, so the team sees right away if a change breaks the math.
 
@@ -160,7 +164,7 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs where you can try e
 | GET | `/health` | Check the API is running |
 | POST | `/projection` | Baseline projection + compare to goal |
 | POST | `/scenario` | Baseline vs. what-if comparison |
-| POST | `/explain` | AI explanation of results |
+| POST | `/explain` | Plain-language explanation of results |
 | POST | `/chat` | "Ask RetireWise" chat assistant |
 | POST | `/scenarios` | Save a scenario to the database |
 | GET | `/scenarios` | List saved scenarios |
@@ -183,27 +187,25 @@ It opens at http://localhost:8501 and walks through the Figure 2 flow:
 3. **Receive baseline projection** — metrics + growth chart
 4. **Compare projection to goal** — gap/surplus metric, goal line on the chart
 5. **Explore what-if scenarios** — sliders for contribution, retirement age, returns
-6. **Receive AI explanation** — button calls `/explain`
+6. **Receive explanation** — the **Explain my results** button calls `/explain`
 7. **Compare potential outcomes** — baseline vs. what-if chart and difference
 
-### Ask RetireWise (AI chat assistant)
+### Ask RetireWise (chat assistant)
 
-Section 7 of the app is a chat assistant that answers questions about the user's own
-projection ("Am I on track?", "Am I getting my full employer match?"). It follows the
-Customer Reply Assistant pattern from the Streamlit workshop:
+A floating **💬 Ask RetireWise** bubble in the bottom-right corner opens a chat window
+that answers questions about the user's own projection ("Am I on track?", "Am I getting
+my full employer match?"). It follows the Customer Reply Assistant pattern from the
+Streamlit workshop:
 
 | Workshop idea | In RetireWise |
 |---|---|
-| Chat with memory (`st.session_state`, `st.chat_message`, `st.chat_input`) | Conversation is stored in `st.session_state.messages` and the whole history is sent each turn |
-| Tone selector | **Answer style**: Simple or Detailed |
-| Sample mode vs live mode | **Response mode**: Sample (scripted, offline, free), Live (OpenAI), or Auto (live when a key is set) |
+| Chat with memory (`st.session_state`, `st.chat_message`, `st.chat_input`) | The conversation is stored in `st.session_state.messages` and stays visible while the window is reopened |
+| Sample (scripted) responses | Replies are templates in `ai.chat_reply`, chosen by keywords (match, on track, retire, returns, contributions) and filled in with the user's numbers |
 | Validation and `st.error` | Blank questions are rejected; errors show as a red banner |
 | Failed requests never overwrite state | A turn is saved only after it succeeds, so errors never erase the conversation |
-| Secrets kept out of code | The OpenAI key lives in `.env` and is used only by the back end |
 
-The OpenAI call happens in the FastAPI back end (`ai.chat_reply`), not in Streamlit,
-so the key never reaches the browser and the future React/Next.js front end can use
-the same `/chat` endpoint.
+The reply logic lives in the FastAPI back end (`/chat`), so the future React/Next.js
+front end can use the same endpoint.
 
 ## Step 6 — Connect PostgreSQL
 
@@ -217,16 +219,7 @@ the same `/chat` endpoint.
    ```
 3. Restart uvicorn. The `scenarios` table is created automatically on startup.
 
-## Step 7 — Connect the OpenAI API
-
-1. Create a key at platform.openai.com.
-2. In `.env`: `OPENAI_API_KEY=sk-...`
-3. Restart uvicorn. The **Get AI explanation** button now uses the model in
-   `OPENAI_MODEL`. The system prompt in `ai.py` keeps responses educational and
-   avoids personalized investment advice. If the call fails, the app falls back to
-   the rule-based explanation instead of crashing.
-
-## Step 8 — Testing (Pytest, HTTPX, Postman)
+## Step 7 — Testing (Pytest, HTTPX, Postman)
 
 **Pytest** (calculation engine + API):
 
@@ -272,7 +265,6 @@ Tip: Postman can import the whole API from `http://127.0.0.1:8000/openapi.json`.
 1. Push the latest code (including `render.yaml`) to GitHub.
 2. Sign up at render.com with your GitHub account.
 3. Click **New → Blueprint**, choose the `retirewise` repo, and click **Apply**.
-   When asked for `OPENAI_API_KEY`, paste your key or leave it blank.
 4. Wait for all three to show **Deployed** (the first build takes several minutes).
 5. Open each service to see its real URL. If a name was taken, Render adds a suffix
    (e.g. `retirewise-api-x1y2.onrender.com`). In that case, open the **retirewise**

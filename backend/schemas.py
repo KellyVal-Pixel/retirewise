@@ -51,8 +51,6 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(..., min_length=1, max_length=40)
     inputs: ProjectionRequest
-    style: Literal["simple", "detailed"] = "simple"
-    mode: Literal["auto", "sample", "live"] = "auto"
 
     @field_validator("messages")
     @classmethod

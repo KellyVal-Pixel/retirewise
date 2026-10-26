@@ -57,14 +57,9 @@ def explain(req: ExplainRequest):
 
 @app.post("/chat")
 def chat(req: ChatRequest):
-    """'Ask RetireWise' assistant. The client sends the full conversation each turn."""
+    """'Ask RetireWise' assistant. The client sends the conversation each turn."""
     result = run_projection(req.inputs)
-    try:
-        reply, mode_used = ai.chat_reply([m.model_dump() for m in req.messages],
-                                         req.inputs.model_dump(), result, req.style, req.mode)
-    except ai.AIServiceError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-    return {"reply": reply, "mode": mode_used}
+    return {"reply": ai.chat_reply(req.messages[-1].content, req.inputs.model_dump(), result)}
 
 
 @app.post("/scenarios", status_code=201)

@@ -25,10 +25,6 @@ services:
         fromDatabase:
           name: retirewise-db
           property: connectionString
-      - key: OPENAI_API_KEY
-        sync: false          # Render asks for this when you create the Blueprint; leave blank to skip
-      - key: OPENAI_MODEL
-        value: gpt-4o-mini
 
   # Streamlit front end
   - type: web
