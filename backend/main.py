@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from backend import ai
 from backend.calculator import RetirementInputs, project
 from backend.database import Scenario, get_db, init_db
-from backend.schemas import (ExplainRequest, ProjectionRequest, ProjectionResponse,
+from backend.schemas import (ChatRequest, ExplainRequest, ProjectionRequest, ProjectionResponse,
                              SaveScenarioRequest, ScenarioRequest)
 
 
@@ -53,6 +53,18 @@ def compare_scenarios(req: ScenarioRequest):
 @app.post("/explain")
 def explain(req: ExplainRequest):
     return {"explanation": ai.explain(req.inputs.model_dump(), req.result.model_dump())}
+
+
+@app.post("/chat")
+def chat(req: ChatRequest):
+    """'Ask RetireWise' assistant. The client sends the full conversation each turn."""
+    result = run_projection(req.inputs)
+    try:
+        reply, mode_used = ai.chat_reply([m.model_dump() for m in req.messages],
+                                         req.inputs.model_dump(), result, req.style, req.mode)
+    except ai.AIServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"reply": reply, "mode": mode_used}
 
 
 @app.post("/scenarios", status_code=201)

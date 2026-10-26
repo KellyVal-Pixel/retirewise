@@ -1,0 +1,50 @@
+# Render Blueprint: deploys the RetireWise API, the Streamlit app and a
+# PostgreSQL database from this GitHub repo.
+#
+# Render dashboard -> New -> Blueprint -> pick this repo -> Apply.
+#
+# Public URLs come from the service names (if the name is free):
+#   Streamlit app:  https://retirewise.onrender.com
+#   API:            https://retirewise-api.onrender.com
+# If Render adds a suffix to the API's URL, update RETIREWISE_API_URL
+# on the "retirewise" service (Environment tab) to match.
+
+services:
+  # FastAPI back end
+  - type: web
+    name: retirewise-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerCommand: uvicorn backend.main:app --host 0.0.0.0 --port 10000
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 10000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: retirewise-db
+          property: connectionString
+      - key: OPENAI_API_KEY
+        sync: false          # Render asks for this when you create the Blueprint; leave blank to skip
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+
+  # Streamlit front end
+  - type: web
+    name: retirewise
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerCommand: streamlit run frontend/app.py --server.address 0.0.0.0 --server.port 10000 --server.headless true
+    envVars:
+      - key: PORT
+        value: 10000
+      - key: RETIREWISE_API_URL
+        value: https://retirewise-api.onrender.com
+
+databases:
+  - name: retirewise-db
+    plan: free               # Free databases expire 30 days after creation
+    databaseName: retirewise
+    user: retirewise

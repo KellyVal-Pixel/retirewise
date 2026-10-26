@@ -161,6 +161,7 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs where you can try e
 | POST | `/projection` | Baseline projection + compare to goal |
 | POST | `/scenario` | Baseline vs. what-if comparison |
 | POST | `/explain` | AI explanation of results |
+| POST | `/chat` | "Ask RetireWise" chat assistant |
 | POST | `/scenarios` | Save a scenario to the database |
 | GET | `/scenarios` | List saved scenarios |
 
@@ -184,6 +185,25 @@ It opens at http://localhost:8501 and walks through the Figure 2 flow:
 5. **Explore what-if scenarios** — sliders for contribution, retirement age, returns
 6. **Receive AI explanation** — button calls `/explain`
 7. **Compare potential outcomes** — baseline vs. what-if chart and difference
+
+### Ask RetireWise (AI chat assistant)
+
+Section 7 of the app is a chat assistant that answers questions about the user's own
+projection ("Am I on track?", "Am I getting my full employer match?"). It follows the
+Customer Reply Assistant pattern from the Streamlit workshop:
+
+| Workshop idea | In RetireWise |
+|---|---|
+| Chat with memory (`st.session_state`, `st.chat_message`, `st.chat_input`) | Conversation is stored in `st.session_state.messages` and the whole history is sent each turn |
+| Tone selector | **Answer style**: Simple or Detailed |
+| Sample mode vs live mode | **Response mode**: Sample (scripted, offline, free), Live (OpenAI), or Auto (live when a key is set) |
+| Validation and `st.error` | Blank questions are rejected; errors show as a red banner |
+| Failed requests never overwrite state | A turn is saved only after it succeeds, so errors never erase the conversation |
+| Secrets kept out of code | The OpenAI key lives in `.env` and is used only by the back end |
+
+The OpenAI call happens in the FastAPI back end (`ai.chat_reply`), not in Streamlit,
+so the key never reaches the browser and the future React/Next.js front end can use
+the same `/chat` endpoint.
 
 ## Step 6 — Connect PostgreSQL
 
@@ -238,6 +258,35 @@ endpoint, check valid and invalid requests, and confirm save/list works with the
 ```
 
 Tip: Postman can import the whole API from `http://127.0.0.1:8000/openapi.json`.
+
+## Deploy to Render (public URL)
+
+`render.yaml` tells Render to create three things from this repo:
+
+| Render service | What it is | Address |
+|---|---|---|
+| `retirewise` | Streamlit app (share this link) | https://retirewise.onrender.com |
+| `retirewise-api` | FastAPI back end | https://retirewise-api.onrender.com |
+| `retirewise-db` | PostgreSQL database | internal only |
+
+1. Push the latest code (including `render.yaml`) to GitHub.
+2. Sign up at render.com with your GitHub account.
+3. Click **New → Blueprint**, choose the `retirewise` repo, and click **Apply**.
+   When asked for `OPENAI_API_KEY`, paste your key or leave it blank.
+4. Wait for all three to show **Deployed** (the first build takes several minutes).
+5. Open each service to see its real URL. If a name was taken, Render adds a suffix
+   (e.g. `retirewise-api-x1y2.onrender.com`). In that case, open the **retirewise**
+   service → **Environment**, set `RETIREWISE_API_URL` to the API's real URL, and save.
+
+After that, every push to `main` redeploys automatically.
+
+**Free tier limits:** services sleep after 15 minutes without visitors and take about
+a minute to wake (open the app a few minutes before a demo). The free database expires
+30 days after it's created, so upgrade it or recreate it if you need it longer.
+
+**Custom domain (optional):** buy a domain from a registrar, then in the
+**retirewise** service open **Settings → Custom Domains**, add it, and create the DNS
+records Render shows you at your registrar.
 
 ## Ideas for next iterations
 

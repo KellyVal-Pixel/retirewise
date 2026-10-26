@@ -13,7 +13,12 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./retirewise.db")
+DATABASE_URL = os.getenv("DATABASE_URL") or "sqlite:///./retirewise.db"
+# Hosts like Render give URLs such as "postgres://..." or "postgresql://..."
+# with no driver named. Point them at psycopg2, the driver in requirements.txt.
+for prefix in ("postgres://", "postgresql://"):
+    if DATABASE_URL.startswith(prefix):
+        DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len(prefix):]
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
 engine = create_engine(DATABASE_URL, connect_args=connect_args)

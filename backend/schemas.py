@@ -1,5 +1,7 @@
 """Request/response models that FastAPI uses to validate data."""
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
 
 
 class ProjectionRequest(BaseModel):
@@ -39,3 +41,24 @@ class ExplainRequest(BaseModel):
 class SaveScenarioRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     inputs: ProjectionRequest
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessage] = Field(..., min_length=1, max_length=40)
+    inputs: ProjectionRequest
+    style: Literal["simple", "detailed"] = "simple"
+    mode: Literal["auto", "sample", "live"] = "auto"
+
+    @field_validator("messages")
+    @classmethod
+    def last_message_from_user(cls, v):
+        if v[-1].role != "user":
+            raise ValueError("The last message must be from the user.")
+        if not v[-1].content.strip():
+            raise ValueError("Please type a question.")
+        return v

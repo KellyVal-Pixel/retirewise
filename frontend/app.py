@@ -23,7 +23,7 @@ st.caption("Educational retirement projections. Not financial advice.")
 
 def api_post(path: str, payload: dict) -> dict | None:
     try:
-        r = httpx.post(f"{API_URL}{path}", json=payload, timeout=30)
+        r = httpx.post(f"{API_URL}{path}", json=payload, timeout=90)  # free hosting can take ~1 min to wake
         r.raise_for_status()
         return r.json()
     except httpx.HTTPError as exc:
@@ -117,9 +117,67 @@ if st.button("Save"):
     if saved:
         st.success(f"Saved '{saved['name']}' (id {saved['id']}).")
 try:
-    saved_list = httpx.get(f"{API_URL}/scenarios", timeout=10).json()
+    saved_list = httpx.get(f"{API_URL}/scenarios", timeout=90).json()
     if saved_list:
         st.dataframe(pd.DataFrame([{"name": s["name"], **s["inputs"]} for s in saved_list]),
                      hide_index=True)
 except httpx.HTTPError:
     pass
+
+# ---- Ask RetireWise: AI chat assistant with memory ----
+# Same pattern as the workshop's chat_with_memory example: history lives in
+# st.session_state, and the WHOLE conversation is sent each turn so the
+# assistant remembers earlier questions.
+st.subheader("7. Ask RetireWise")
+st.caption("Ask questions about your projection. Educational only, not financial advice.")
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+c1, c2, c3 = st.columns([2, 2, 1])
+style = c1.radio("Answer style", ["simple", "detailed"], horizontal=True,
+                 format_func=str.capitalize)
+mode = c2.selectbox("Response mode", ["auto", "sample", "live"],
+                    format_func={"auto": "Auto (live if API key is set)",
+                                 "sample": "Sample (scripted, offline)",
+                                 "live": "Live (OpenAI)"}.get)
+if c3.button("Clear chat"):
+    st.session_state.messages = []
+    st.rerun()
+
+# Re-draw the conversation on every rerun
+for m in st.session_state.messages:
+    with st.chat_message(m["role"]):
+        st.markdown(m["content"])
+        if m["role"] == "assistant":
+            st.caption(f"{m['mode']} reply")
+
+if prompt := st.chat_input("e.g. Am I on track? Am I getting my full employer match?"):
+    history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
+    payload = {"messages": (history + [{"role": "user", "content": prompt}])[-40:],
+               "inputs": baseline, "style": style, "mode": mode}
+    with st.chat_message("user"):
+        st.markdown(prompt)
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking..."):
+            try:
+                r = httpx.post(f"{API_URL}/chat", json=payload, timeout=90)
+                r.raise_for_status()
+                data = r.json()
+            except httpx.HTTPStatusError as exc:
+                detail = exc.response.json().get("detail", "Request failed")
+                if isinstance(detail, list):  # validation errors come back as a list
+                    detail = detail[0].get("msg", "Invalid request")
+                data, error = None, str(detail)
+            except httpx.HTTPError as exc:
+                data, error = None, f"Couldn't reach the RetireWise API ({exc.__class__.__name__})."
+    if data:
+        # Only save the turn once it succeeded, so a failed request never
+        # wipes or corrupts the earlier conversation.
+        st.session_state.messages += [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": data["reply"], "mode": data["mode"]},
+        ]
+        st.rerun()
+    else:
+        st.error(error)
