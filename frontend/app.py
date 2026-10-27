@@ -3,18 +3,40 @@
 Follows Figure 2 (User Experience): enter info -> set goal -> baseline projection
 -> compare to goal -> what-if scenarios -> AI explanation -> compare outcomes.
 
-Talks to the FastAPI back end over HTTP with HTTPX, just as the React/Next.js
-front end will later.
+Two ways to reach the FastAPI back end:
+  - RETIREWISE_API_URL set (Docker sets it): calls the API over HTTP with HTTPX.
+  - Not set (e.g. Streamlit Community Cloud): runs the same FastAPI app inside
+    this Streamlit app, so it can be hosted on its own with no separate server.
 
 Run:  streamlit run frontend/app.py
 """
 import os
+import sys
+from pathlib import Path
 
 import httpx
 import pandas as pd
 import streamlit as st
 
-API_URL = os.getenv("RETIREWISE_API_URL", "http://127.0.0.1:8000")
+# Let "import backend" work no matter which folder Streamlit starts in
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+API_URL = os.getenv("RETIREWISE_API_URL", "").strip()
+
+
+@st.cache_resource
+def get_client():
+    if API_URL:
+        return httpx.Client(base_url=API_URL, timeout=90)  # free hosting can take ~1 min to wake
+    # Built-in mode: call the FastAPI app directly, without a network server
+    from fastapi.testclient import TestClient
+    from backend.database import init_db
+    from backend.main import app
+    init_db()
+    return TestClient(app)
+
+
+client = get_client()
 
 st.set_page_config(page_title="RetireWise", page_icon="📈", layout="wide")
 st.title("RetireWise")
@@ -23,11 +45,11 @@ st.caption("Educational retirement projections. Not financial advice.")
 
 def api_post(path: str, payload: dict) -> dict | None:
     try:
-        r = httpx.post(f"{API_URL}{path}", json=payload, timeout=90)  # free hosting can take ~1 min to wake
+        r = client.post(path, json=payload)
         r.raise_for_status()
         return r.json()
     except httpx.HTTPError as exc:
-        st.error(f"Couldn't reach the RetireWise API at {API_URL} ({exc}). "
+        st.error(f"Couldn't reach the RetireWise API at {API_URL or 'built-in back end'} ({exc}). "
                  "Is `uvicorn backend.main:app` running?")
         return None
 
@@ -117,7 +139,7 @@ if st.button("Save"):
     if saved:
         st.success(f"Saved '{saved['name']}' (id {saved['id']}).")
 try:
-    saved_list = httpx.get(f"{API_URL}/scenarios", timeout=90).json()
+    saved_list = client.get("/scenarios").json()
     if saved_list:
         st.dataframe(pd.DataFrame([{"name": s["name"], **s["inputs"]} for s in saved_list]),
                      hide_index=True)
@@ -143,7 +165,7 @@ def send_chat():
     payload = {"messages": (history + [{"role": "user", "content": prompt}])[-40:],
                "inputs": baseline}
     try:
-        r = httpx.post(f"{API_URL}/chat", json=payload, timeout=90)
+        r = client.post("/chat", json=payload)
         r.raise_for_status()
         reply = r.json()["reply"]
     except httpx.HTTPStatusError as exc:

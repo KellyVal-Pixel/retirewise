@@ -1,11 +1,13 @@
 # RetireWise — Python Prototype
 
 A working prototype of RetireWise built from the project proposal. It follows the
-proposal's technical architecture (Figure 1) and user experience (Figure 2), with
-**Streamlit standing in for the React/Next.js front end** so the whole prototype is Python.
+proposal's technical architecture (Figure 1) and user experience (Figure 2).
+
+The front end is a **Streamlit** app (the proposal's UI wireframes are designed
+separately in Miro). It talks to a FastAPI back end.
 
 ```
-Streamlit (prototype front end)   ← later replaced by React/Next.js
+Streamlit front end  (frontend/app.py)
         │  HTTP (HTTPX)
         ▼
 FastAPI back end  (backend/main.py)
@@ -17,8 +19,10 @@ FastAPI back end  (backend/main.py)
      Results
 ```
 
-Because Streamlit talks to FastAPI over HTTP instead of importing the code directly,
-the back end you build now is exactly the one the React/Next.js front end will use later.
+In Docker, Streamlit calls FastAPI over HTTP (`RETIREWISE_API_URL` is set). When that
+setting is missing, as on Streamlit Community Cloud, Streamlit runs the same FastAPI app
+inside itself, so the prototype can be hosted on its own. Any future front end can call
+the same API.
 
 **Note on the AI component:** the proposal's architecture lists the OpenAI API. This
 prototype replaces it with a rule-based assistant that runs offline, so it needs no API
@@ -174,11 +178,13 @@ rate of 200% returns a 422 error before it ever reaches the calculator.
 
 ## Step 5 — The Streamlit front end (`frontend/app.py`)
 
-In a **second terminal** (keep the API running in the first):
-
 ```bash
 streamlit run frontend/app.py
 ```
+
+This runs the back end inside Streamlit, so you don't need uvicorn running. To use a
+separately running API instead (as Docker does), set `RETIREWISE_API_URL` first, e.g.
+`RETIREWISE_API_URL=http://127.0.0.1:8000`.
 
 It opens at http://localhost:8501 and walks through the Figure 2 flow:
 
@@ -204,8 +210,8 @@ Streamlit workshop:
 | Validation and `st.error` | Blank questions are rejected; errors show as a red banner |
 | Failed requests never overwrite state | A turn is saved only after it succeeds, so errors never erase the conversation |
 
-The reply logic lives in the FastAPI back end (`/chat`), so the future React/Next.js
-front end can use the same endpoint.
+The reply logic lives in the FastAPI back end (`/chat`), so any future front end can
+use the same endpoint.
 
 ## Step 6 — Connect PostgreSQL
 
@@ -252,6 +258,28 @@ endpoint, check valid and invalid requests, and confirm save/list works with the
 
 Tip: Postman can import the whole API from `http://127.0.0.1:8000/openapi.json`.
 
+## Share the prototype on Streamlit Community Cloud
+
+Gives teammates a link like `https://retirewise.streamlit.app` with nothing to install.
+
+1. Push the latest code to GitHub.
+2. Go to **share.streamlit.io** and sign in with GitHub (authorize access to private
+   repos if your repo is private).
+3. Click **Create app** → **Yup, I have an app**.
+4. Repository: `<your-username>/retirewise`, Branch: `main`,
+   Main file path: `frontend/app.py`. Optionally set a custom **App URL**.
+5. **Advanced settings** → Python version **3.12** → Save.
+6. Click **Deploy** and wait a few minutes.
+
+Every push to `main` updates the app automatically.
+
+- **Private repo → private app.** Invite teammates with the **Share** button
+  (top right of the app) by email; they sign in with Google or an emailed link. Your
+  account can have only one private app at a time.
+- **Saved scenarios** are kept in a temporary SQLite file on Streamlit's servers and
+  disappear when the app restarts or goes to sleep. That's fine for demos.
+- Apps sleep after a period with no visitors; anyone opening the link can wake it.
+
 ## Deploy to Render (public URL)
 
 `render.yaml` tells Render to create three things from this repo:
@@ -287,6 +315,5 @@ records Render shows you at your registrar.
 - Monte Carlo simulation for a range of outcomes instead of one fixed return
 - User accounts so saved scenarios belong to a person
 - Deploy: the same Docker image runs on Render, Railway, Fly.io or AWS
-- Swap Streamlit for React/Next.js — the API stays the same
 
 *RetireWise provides educational estimates, not financial advice.*
