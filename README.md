@@ -213,6 +213,12 @@ Streamlit workshop:
 The reply logic lives in the FastAPI back end (`/chat`), so any future front end can
 use the same endpoint.
 
+### Colors (green theme)
+
+The app's colors live in `.streamlit/config.toml` (page, sidebar, buttons, sliders and
+chart colors). Change a value there and refresh the page to see it. The two charts set
+their line colors in `frontend/app.py` (the `color=[...]` part of each `st.line_chart`).
+
 ## Step 6 — Connect PostgreSQL
 
 1. Install PostgreSQL (postgresql.org/download) and create a database:

@@ -1,0 +1,17 @@
+# RetireWise green theme.
+# Streamlit reads this file from the folder you start it in (the project root),
+# both locally/in Docker and on Streamlit Community Cloud.
+
+[theme]
+base = "light"
+primaryColor = "#2e7d32"              # buttons, sliders, chat bubble, links
+backgroundColor = "#f6faf6"           # main page
+secondaryBackgroundColor = "#e3f1e5"  # sidebar and input boxes
+textColor = "#1b3a24"
+linkColor = "#2e7d32"
+borderColor = "#c5dfc9"
+baseRadius = "0.6rem"
+chartCategoricalColors = ["#1b5e20", "#9ccc65", "#43a047", "#81c784", "#2e7d6f", "#c5e1a5"]
+
+[theme.sidebar]
+backgroundColor = "#e3f1e5"

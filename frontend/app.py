@@ -98,7 +98,7 @@ c4.metric("Employer match total", f"${result['total_employer_match']:,.0f}")
 
 df = pd.DataFrame(result["yearly"]).set_index("age")
 df["goal"] = goal
-st.line_chart(df[["balance", "goal"]])
+st.line_chart(df[["balance", "goal"]], color=["#1b5e20", "#9ccc65"])  # dark green = balance, light green = goal
 
 # ---- Step 5: What-if scenarios ----
 st.subheader("4. Explore what-if scenarios")
@@ -121,7 +121,7 @@ if comparison:
         "Baseline": pd.Series({r["age"]: r["balance"] for r in comparison["baseline"]["yearly"]}),
         "What-if": pd.Series({r["age"]: r["balance"] for r in comparison["what_if"]["yearly"]}),
     })
-    st.line_chart(chart)
+    st.line_chart(chart, color=["#1b5e20", "#43a047"])  # dark green = baseline, green = what-if
 
 # ---- Step 6: Explanation ----
 st.subheader("5. Explain my results")
@@ -129,7 +129,8 @@ if st.button("Explain my results"):
     with st.spinner("Thinking..."):
         exp = api_post("/explain", {"inputs": baseline, "result": result})
     if exp:
-        st.info(exp["explanation"].replace("$", "\\$"))
+        with st.container(border=True):
+            st.markdown("💡 " + exp["explanation"].replace("$", "\\$"))
 
 # ---- Save scenarios (PostgreSQL) ----
 st.subheader("6. Save this scenario")
@@ -188,6 +189,9 @@ def clear_chat():
     st.session_state.chat_error = None
 
 
+# Chat icons that match the green theme (the defaults are red and orange)
+AVATARS = {"user": "🙂", "assistant": "🌱"}
+
 # Pin the chat bubble to the bottom-right corner of the page
 st.markdown("""
 <style>
@@ -215,11 +219,11 @@ with widget:
     history_box = st.container(height=320)
     with history_box:
         if not st.session_state.messages:
-            with st.chat_message("assistant"):
+            with st.chat_message("assistant", avatar=AVATARS["assistant"]):
                 st.markdown("Hi! Try asking: *Am I on track?* or "
                             "*Am I getting my full employer match?*")
         for m in st.session_state.messages:
-            with st.chat_message(m["role"]):
+            with st.chat_message(m["role"], avatar=AVATARS[m["role"]]):
                 # Escape "$" so amounts like $757,822 aren't treated as math formulas
                 st.markdown(m["content"].replace("$", "\\$"))
 
