@@ -8,8 +8,8 @@ import os
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from sqlalchemy import JSON, Column, DateTime, Integer, String, create_engine
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, create_engine
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 load_dotenv()
 
@@ -26,12 +26,43 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False)
 Base = declarative_base()
 
 
-class Scenario(Base):
-    __tablename__ = "scenarios"
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(30), unique=True, nullable=False, index=True)  # stored lowercase
+    password_hash = Column(String(255), nullable=False)                     # never the real password
+    plan = Column(String(20), nullable=False, default="free")               # "free" or "premium"
+    created_at = Column(DateTime, default=utcnow)
+
+    scenarios = relationship("Scenario", back_populates="user", cascade="all, delete-orphan")
+
+
+class AuthSession(Base):
+    """A logged-in session. Only a hash of the token is stored."""
+    __tablename__ = "auth_sessions"
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+    user = relationship("User")
+
+
+class Scenario(Base):
+    # New table name: scenarios now belong to a user. (The older "scenarios"
+    # table, from before accounts existed, is simply no longer used.)
+    __tablename__ = "saved_scenarios"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(100), nullable=False)
     inputs = Column(JSON, nullable=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime, default=utcnow)
+
+    user = relationship("User", back_populates="scenarios")
 
 
 def init_db():

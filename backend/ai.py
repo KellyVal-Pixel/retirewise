@@ -1,16 +1,24 @@
 """RetireWise assistant: plain-language explanations and the "Ask RetireWise" chat.
 
-Everything here is rule-based and runs offline: replies are built from
-templates filled in with the user's own numbers. No API key or outside
-service is needed.
+Two assistants:
+  - Built-in (all accounts): rule-based templates filled in with the user's own
+    numbers. Runs offline, no API key.
+  - OpenAI (Premium accounts): used when the server has OPENAI_API_KEY set.
+    If the key is missing or OpenAI fails, Premium users get the built-in
+    answer instead, with a short notice.
 """
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 
 def _money(x: float) -> str:
     return f"${x:,.0f}"
 
 
-def explain(inputs: dict, result: dict) -> str:
+def local_explain(inputs: dict, result: dict) -> str:
     """One-paragraph summary of a projection."""
     years = inputs["retirement_age"] - inputs["current_age"]
     status = ("You're on track to reach your goal"
@@ -28,7 +36,7 @@ def explain(inputs: dict, result: dict) -> str:
             "(Educational estimate only, not financial advice.)")
 
 
-def chat_reply(question: str, inputs: dict, result: dict) -> str:
+def local_chat_reply(question: str, inputs: dict, result: dict) -> str:
     """Answer a chat question by matching keywords to scripted replies."""
     q = question.lower()
     years = inputs["retirement_age"] - inputs["current_age"]
@@ -66,3 +74,66 @@ def chat_reply(question: str, inputs: dict, result: dict) -> str:
             f"{_money(result['final_balance'])} against a {_money(result['goal'])} goal. "
             "Try asking about your employer match, whether you're on track, your retirement age, "
             "or your expected returns.")
+
+
+# ---------------------------------------------------------------------------
+# OpenAI (Premium)
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT = (
+    "You are the RetireWise assistant. You help people new to investing understand "
+    "their retirement projection and explore what-if ideas. Use the user's numbers "
+    "below, plain language, and short paragraphs. You provide education, not "
+    "personalized financial advice: never recommend specific funds, stocks or products, "
+    "and suggest a licensed professional for personal decisions. If a question is "
+    "unrelated to retirement or personal finance, politely steer back.\n\n"
+    "User's inputs: {inputs}\nProjection summary: {summary}"
+)
+
+FALLBACK_NOTICE = "OpenAI is unavailable right now, so this is the built-in assistant's answer."
+
+
+def openai_available() -> bool:
+    return bool(os.getenv("OPENAI_API_KEY"))
+
+
+def _openai_complete(messages: list[dict], inputs: dict, result: dict) -> str:
+    from openai import OpenAI
+    summary = {k: v for k, v in result.items() if k != "yearly"}
+    system = SYSTEM_PROMPT.format(inputs=inputs, summary=summary)
+    response = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=60).chat.completions.create(
+        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        messages=[{"role": "system", "content": system}, *messages],
+    )
+    return response.choices[0].message.content
+
+
+def explain(inputs: dict, result: dict, premium: bool = False) -> dict:
+    """Returns {"explanation", "source": "openai"|"local", "notice"}."""
+    if premium and openai_available():
+        try:
+            text = _openai_complete(
+                [{"role": "user", "content": "Explain my retirement projection in under 150 words."}],
+                inputs, result)
+            return {"explanation": text, "source": "openai", "notice": None}
+        except Exception:
+            return {"explanation": local_explain(inputs, result), "source": "local",
+                    "notice": FALLBACK_NOTICE}
+    return {"explanation": local_explain(inputs, result), "source": "local", "notice": None}
+
+
+def chat_reply(messages: list[dict], inputs: dict, result: dict, premium: bool = False) -> dict:
+    """Returns {"reply", "source": "openai"|"local", "notice"}.
+
+    OpenAI receives the whole conversation so it remembers earlier turns;
+    the built-in assistant answers the latest question.
+    """
+    if premium and openai_available():
+        try:
+            return {"reply": _openai_complete(messages, inputs, result), "source": "openai",
+                    "notice": None}
+        except Exception:
+            return {"reply": local_chat_reply(messages[-1]["content"], inputs, result),
+                    "source": "local", "notice": FALLBACK_NOTICE}
+    return {"reply": local_chat_reply(messages[-1]["content"], inputs, result),
+            "source": "local", "notice": None}

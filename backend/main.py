@@ -6,14 +6,19 @@ Docs: http://127.0.0.1:8000/docs
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend import ai
+from backend.auth import (bearer, create_session, end_session, get_current_user, hash_password,
+                          scenario_limit, verify_password)
 from backend.calculator import RetirementInputs, project
-from backend.database import Scenario, get_db, init_db
-from backend.schemas import (ChatRequest, ExplainRequest, ProjectionRequest, ProjectionResponse,
-                             SaveScenarioRequest, ScenarioRequest)
+from backend.database import Scenario, User, get_db, init_db
+from backend.schemas import (ChatRequest, Credentials, ExplainRequest, LoginRequest,
+                             ProjectionRequest, ProjectionResponse, SaveScenarioRequest,
+                             ScenarioRequest)
 
 
 @asynccontextmanager
@@ -22,7 +27,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="RetireWise API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="RetireWise API", version="0.2.0", lifespan=lifespan)
 
 
 def run_projection(req: ProjectionRequest) -> dict:
@@ -31,6 +36,19 @@ def run_projection(req: ProjectionRequest) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
+
+def account_info(user: User) -> dict:
+    limit = scenario_limit(user)
+    return {
+        "username": user.username,
+        "plan": user.plan,
+        "scenario_count": len(user.scenarios),
+        "scenario_limit": limit,                         # None means unlimited
+        "openai_enabled": user.plan == "premium" and ai.openai_available(),
+    }
+
+
+# ---- Public ----
 
 @app.get("/health")
 def health():
@@ -50,21 +68,88 @@ def compare_scenarios(req: ScenarioRequest):
             "difference": round(what_if["final_balance"] - base["final_balance"], 2)}
 
 
+# ---- Accounts ----
+
+@app.post("/auth/register", status_code=201)
+def register(req: Credentials, db: Session = Depends(get_db)):
+    if db.query(User).filter(User.username == req.username).first():
+        raise HTTPException(status_code=409, detail="That username is already taken.")
+    user = User(username=req.username, password_hash=hash_password(req.password), plan="free")
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:  # two sign-ups with the same name at the same moment
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That username is already taken.")
+    db.refresh(user)
+    return {"token": create_session(db, user), "account": account_info(user)}
+
+
+@app.post("/auth/login")
+def login(req: LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == req.username.strip().lower()).first()
+    if user is None or not verify_password(req.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Incorrect username or password.")
+    return {"token": create_session(db, user), "account": account_info(user)}
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+           db: Session = Depends(get_db)):
+    if creds:
+        end_session(db, creds.credentials)
+    return Response(status_code=204)
+
+
+@app.get("/me")
+def me(user: User = Depends(get_current_user)):
+    return account_info(user)
+
+
+@app.post("/me/upgrade")
+def upgrade(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Demo upgrade to Premium. A real app would confirm a payment first."""
+    user.plan = "premium"
+    db.commit()
+    return account_info(user)
+
+
+@app.post("/me/downgrade")
+def downgrade(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Switch back to Free. Existing scenarios are kept, but no new ones over the limit."""
+    user.plan = "free"
+    db.commit()
+    return account_info(user)
+
+
+# ---- Assistant (local for Free, OpenAI for Premium) ----
+
 @app.post("/explain")
-def explain(req: ExplainRequest):
-    return {"explanation": ai.explain(req.inputs.model_dump(), req.result.model_dump())}
+def explain(req: ExplainRequest, user: User = Depends(get_current_user)):
+    return ai.explain(req.inputs.model_dump(), req.result.model_dump(),
+                      premium=user.plan == "premium")
 
 
 @app.post("/chat")
-def chat(req: ChatRequest):
+def chat(req: ChatRequest, user: User = Depends(get_current_user)):
     """'Ask RetireWise' assistant. The client sends the conversation each turn."""
     result = run_projection(req.inputs)
-    return {"reply": ai.chat_reply(req.messages[-1].content, req.inputs.model_dump(), result)}
+    return ai.chat_reply([m.model_dump() for m in req.messages], req.inputs.model_dump(),
+                         result, premium=user.plan == "premium")
 
+
+# ---- Saved scenarios (each user sees only their own) ----
 
 @app.post("/scenarios", status_code=201)
-def save_scenario(req: SaveScenarioRequest, db: Session = Depends(get_db)):
-    row = Scenario(name=req.name, inputs=req.inputs.model_dump())
+def save_scenario(req: SaveScenarioRequest, user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    limit = scenario_limit(user)
+    if limit is not None and len(user.scenarios) >= limit:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Free accounts can save up to {limit} scenarios. "
+                   "Delete one or upgrade to Premium for unlimited scenarios.")
+    row = Scenario(user_id=user.id, name=req.name, inputs=req.inputs.model_dump())
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -72,6 +157,19 @@ def save_scenario(req: SaveScenarioRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/scenarios")
-def list_scenarios(db: Session = Depends(get_db)):
-    rows = db.query(Scenario).order_by(Scenario.created_at.desc()).all()
+def list_scenarios(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (db.query(Scenario).filter(Scenario.user_id == user.id)
+            .order_by(Scenario.created_at.desc(), Scenario.id.desc()).all())
     return [{"id": r.id, "name": r.name, "inputs": r.inputs} for r in rows]
+
+
+@app.delete("/scenarios/{scenario_id}", status_code=204)
+def delete_scenario(scenario_id: int, user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    row = db.query(Scenario).filter(Scenario.id == scenario_id,
+                                    Scenario.user_id == user.id).first()
+    if row is None:  # also covers someone else's scenario
+        raise HTTPException(status_code=404, detail="Scenario not found.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)

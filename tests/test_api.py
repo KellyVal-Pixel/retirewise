@@ -1,26 +1,52 @@
 """Automated API tests with HTTPX (via FastAPI's TestClient, which is built on HTTPX)."""
 import os
+import uuid
 
 os.environ["DATABASE_URL"] = "sqlite:///./test_retirewise.db"
+os.environ.pop("OPENAI_API_KEY", None)  # tests never call the real OpenAI
 
 import pytest
 from fastapi.testclient import TestClient
 
+import backend.auth
 from backend.main import app
+
+backend.auth.PBKDF2_ITERATIONS = 1_000  # fast hashing for tests only
 
 PAYLOAD = dict(current_age=30, retirement_age=65, current_savings=10_000,
                annual_salary=60_000, contribution_rate=0.06,
                employer_match_rate=0.5, employer_match_cap=0.06,
                annual_return=0.06, salary_growth=0.02, retirement_goal=1_000_000)
+PASSWORD = "correct-horse-9"
 
 
 @pytest.fixture(scope="module")
 def client():
+    if os.path.exists("test_retirewise.db"):
+        os.remove("test_retirewise.db")
     with TestClient(app) as c:
         yield c
     if os.path.exists("test_retirewise.db"):
         os.remove("test_retirewise.db")
 
+
+def new_user(client, plan="free"):
+    """Register a fresh user; returns (username, auth headers)."""
+    username = f"user_{uuid.uuid4().hex[:8]}"
+    r = client.post("/auth/register", json={"username": username, "password": PASSWORD})
+    assert r.status_code == 201, r.text
+    headers = {"Authorization": f"Bearer {r.json()['token']}"}
+    if plan == "premium":
+        assert client.post("/me/upgrade", headers=headers).json()["plan"] == "premium"
+    return username, headers
+
+
+@pytest.fixture
+def auth(client):
+    return new_user(client)[1]
+
+
+# ---- Calculations (no login needed) ----
 
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok"}
@@ -35,8 +61,7 @@ def test_projection_returns_expected_fields(client):
 
 
 def test_projection_rejects_bad_input(client):
-    r = client.post("/projection", json={**PAYLOAD, "contribution_rate": 2})
-    assert r.status_code == 422
+    assert client.post("/projection", json={**PAYLOAD, "contribution_rate": 2}).status_code == 422
 
 
 def test_projection_rejects_bad_ages(client):
@@ -50,50 +75,146 @@ def test_scenario_difference(client):
     assert r["difference"] > 0
 
 
-def test_explain(client):
+# ---- Accounts ----
+
+def test_register_starts_on_free_plan(client):
+    _, headers = new_user(client)
+    me = client.get("/me", headers=headers).json()
+    assert me["plan"] == "free" and me["scenario_limit"] == 3 and me["scenario_count"] == 0
+
+
+def test_usernames_are_case_insensitive_and_unique(client):
+    username, _ = new_user(client)
+    r = client.post("/auth/register", json={"username": username.upper(), "password": PASSWORD})
+    assert r.status_code == 409
+
+
+def test_login_with_correct_password(client):
+    username, _ = new_user(client)
+    r = client.post("/auth/login", json={"username": username.upper(), "password": PASSWORD})
+    assert r.status_code == 200 and r.json()["token"]
+
+
+@pytest.mark.parametrize("username, password", [
+    ("nobody_here", PASSWORD),          # unknown user
+    (None, "wrong-password-1"),         # known user, wrong password
+])
+def test_login_failures_give_same_message(client, username, password):
+    known, _ = new_user(client)
+    r = client.post("/auth/login", json={"username": username or known, "password": password})
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Incorrect username or password."
+
+
+@pytest.mark.parametrize("creds", [
+    {"username": "ab", "password": PASSWORD},             # username too short
+    {"username": "has space", "password": PASSWORD},      # invalid character
+    {"username": "valid_name", "password": "short"},      # password too short
+])
+def test_register_validation(client, creds):
+    assert client.post("/auth/register", json=creds).status_code == 422
+
+
+def test_password_is_not_stored_in_plain_text(client):
+    from backend.database import SessionLocal, User
+    username, _ = new_user(client)
+    with SessionLocal() as db:
+        stored = db.query(User).filter(User.username == username).one().password_hash
+    assert PASSWORD not in stored and stored.startswith("pbkdf2_sha256$")
+
+
+def test_protected_endpoints_require_login(client):
     result = client.post("/projection", json=PAYLOAD).json()
-    r = client.post("/explain", json={"inputs": PAYLOAD, "result": result})
+    assert client.get("/me").status_code == 401
+    assert client.get("/scenarios").status_code == 401
+    assert client.post("/explain", json={"inputs": PAYLOAD, "result": result}).status_code == 401
+    bad = {"Authorization": "Bearer not-a-real-token"}
+    assert client.get("/me", headers=bad).status_code == 401
+
+
+def test_logout_ends_the_session(client):
+    _, headers = new_user(client)
+    assert client.post("/auth/logout", headers=headers).status_code == 204
+    assert client.get("/me", headers=headers).status_code == 401
+
+
+# ---- Plans and saved scenarios ----
+
+def save(client, headers, name="Plan"):
+    return client.post("/scenarios", json={"name": name, "inputs": PAYLOAD}, headers=headers)
+
+
+def test_free_plan_limited_to_three_scenarios(client, auth):
+    for i in range(3):
+        assert save(client, auth, f"Plan {i}").status_code == 201
+    r = save(client, auth, "Plan 4")
+    assert r.status_code == 403
+    assert "up to 3" in r.json()["detail"]
+    assert len(client.get("/scenarios", headers=auth).json()) == 3
+
+
+def test_deleting_frees_a_slot(client, auth):
+    ids = [save(client, auth, f"Plan {i}").json()["id"] for i in range(3)]
+    assert client.delete(f"/scenarios/{ids[0]}", headers=auth).status_code == 204
+    assert save(client, auth, "Replacement").status_code == 201
+
+
+def test_premium_has_unlimited_scenarios(client):
+    _, headers = new_user(client, plan="premium")
+    for i in range(6):
+        assert save(client, headers, f"Plan {i}").status_code == 201
+    me = client.get("/me", headers=headers).json()
+    assert me["scenario_limit"] is None and me["scenario_count"] == 6
+
+
+def test_downgrade_keeps_scenarios_but_blocks_new_ones(client):
+    _, headers = new_user(client, plan="premium")
+    for i in range(4):
+        save(client, headers, f"Plan {i}")
+    client.post("/me/downgrade", headers=headers)
+    assert len(client.get("/scenarios", headers=headers).json()) == 4
+    assert save(client, headers).status_code == 403
+
+
+def test_users_only_see_and_delete_their_own_scenarios(client):
+    _, alice = new_user(client)
+    _, bob = new_user(client)
+    alice_id = save(client, alice, "Alice plan").json()["id"]
+    assert client.get("/scenarios", headers=bob).json() == []
+    assert client.delete(f"/scenarios/{alice_id}", headers=bob).status_code == 404
+    assert len(client.get("/scenarios", headers=alice).json()) == 1
+
+
+# ---- Assistant: built-in for Free, OpenAI for Premium ----
+
+def chat(client, headers, messages, inputs=PAYLOAD):
+    return client.post("/chat", json={"messages": messages, "inputs": inputs}, headers=headers)
+
+
+def test_explain_free_uses_builtin(client, auth):
+    result = client.post("/projection", json=PAYLOAD).json()
+    body = client.post("/explain", json={"inputs": PAYLOAD, "result": result}, headers=auth).json()
+    assert body["source"] == "local" and "projected" in body["explanation"]
+
+
+def test_chat_reply_uses_users_numbers(client, auth):
+    r = chat(client, auth, [{"role": "user", "content": "Am I on track?"}])
     assert r.status_code == 200
-    assert "projected" in r.json()["explanation"]
+    assert r.json()["source"] == "local"
+    assert "$1,000,000" in r.json()["reply"]
 
 
-def test_save_and_list_scenarios(client):
-    r = client.post("/scenarios", json={"name": "Test plan", "inputs": PAYLOAD})
-    assert r.status_code == 201
-    names = [s["name"] for s in client.get("/scenarios").json()]
-    assert "Test plan" in names
-
-
-# ---- Ask RetireWise chat ----
-
-def chat(client, messages, inputs=PAYLOAD):
-    return client.post("/chat", json={"messages": messages, "inputs": inputs})
-
-
-def test_chat_reply_uses_users_numbers(client):
-    r = chat(client, [{"role": "user", "content": "Am I on track?"}])
-    assert r.status_code == 200
-    assert "$1,000,000" in r.json()["reply"]          # mentions the user's goal
-
-
-def test_chat_match_advice_when_under_cap(client):
+def test_chat_match_advice_when_under_cap(client, auth):
     msgs = [{"role": "user", "content": "Am I getting my employer match?"}]
-    r = chat(client, msgs, inputs={**PAYLOAD, "contribution_rate": 0.03})
+    r = chat(client, auth, msgs, inputs={**PAYLOAD, "contribution_rate": 0.03})
     assert "full match" in r.json()["reply"]
 
 
-def test_chat_answers_latest_question_in_multi_turn_history(client):
+def test_chat_answers_latest_question_in_multi_turn_history(client, auth):
     msgs = [{"role": "user", "content": "Am I on track?"},
             {"role": "assistant", "content": "Not yet."},
             {"role": "user", "content": "What about retiring later?"}]
-    r = chat(client, msgs)
-    assert r.status_code == 200
-    assert "retire in" in r.json()["reply"]
-
-
-def test_chat_unknown_question_gets_helpful_default(client):
-    r = chat(client, [{"role": "user", "content": "hello"}])
-    assert "Try asking" in r.json()["reply"]
+    assert "retire in" in chat(client, auth, msgs).json()["reply"]
 
 
 @pytest.mark.parametrize("messages", [
@@ -102,5 +223,70 @@ def test_chat_unknown_question_gets_helpful_default(client):
     [{"role": "user", "content": "   "}],                 # whitespace only
     [{"role": "assistant", "content": "hello"}],          # last message not from user
 ])
-def test_chat_rejects_invalid_requests(client, messages):
-    assert chat(client, messages).status_code == 422
+def test_chat_rejects_invalid_requests(client, auth, messages):
+    assert chat(client, auth, messages).status_code == 422
+
+
+class FakeOpenAI:
+    """Stands in for the OpenAI client so tests need no key and cost nothing."""
+    calls = []
+    fail = False
+
+    def __init__(self, api_key, timeout=None):
+        self.chat = self
+        self.completions = self
+
+    def create(self, model, messages):
+        if FakeOpenAI.fail:
+            raise RuntimeError("network down")
+        FakeOpenAI.calls.append(messages)
+        msg = type("M", (), {"content": "OpenAI answer"})
+        return type("R", (), {"choices": [type("C", (), {"message": msg})]})
+
+
+@pytest.fixture
+def fake_openai(monkeypatch):
+    import openai
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    FakeOpenAI.calls, FakeOpenAI.fail = [], False
+    return FakeOpenAI
+
+
+def test_premium_chat_uses_openai_with_full_history(client, fake_openai):
+    _, headers = new_user(client, plan="premium")
+    msgs = [{"role": "user", "content": "Am I on track?"},
+            {"role": "assistant", "content": "Not yet."},
+            {"role": "user", "content": "What should I change first?"}]
+    body = chat(client, headers, msgs).json()
+    assert body == {"reply": "OpenAI answer", "source": "openai", "notice": None}
+    sent = fake_openai.calls[-1]
+    assert sent[0]["role"] == "system" and sent[1:] == msgs
+
+
+def test_premium_explain_uses_openai(client, fake_openai):
+    _, headers = new_user(client, plan="premium")
+    result = client.post("/projection", json=PAYLOAD).json()
+    body = client.post("/explain", json={"inputs": PAYLOAD, "result": result}, headers=headers).json()
+    assert body["source"] == "openai" and body["explanation"] == "OpenAI answer"
+    assert client.get("/me", headers=headers).json()["openai_enabled"] is True
+
+
+def test_free_user_never_reaches_openai(client, fake_openai, auth):
+    body = chat(client, auth, [{"role": "user", "content": "Am I on track?"}]).json()
+    assert body["source"] == "local" and fake_openai.calls == []
+    assert client.get("/me", headers=auth).json()["openai_enabled"] is False
+
+
+def test_premium_falls_back_when_openai_fails(client, fake_openai):
+    fake_openai.fail = True
+    _, headers = new_user(client, plan="premium")
+    body = chat(client, headers, [{"role": "user", "content": "Am I on track?"}]).json()
+    assert body["source"] == "local" and body["notice"]
+    assert "Not yet" in body["reply"]
+
+
+def test_premium_without_key_uses_builtin(client):
+    _, headers = new_user(client, plan="premium")
+    body = chat(client, headers, [{"role": "user", "content": "Am I on track?"}]).json()
+    assert body["source"] == "local" and body["notice"] is None

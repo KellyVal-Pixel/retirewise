@@ -24,10 +24,16 @@ setting is missing, as on Streamlit Community Cloud, Streamlit runs the same Fas
 inside itself, so the prototype can be hosted on its own. Any future front end can call
 the same API.
 
-**Note on the AI component:** the proposal's architecture lists the OpenAI API. This
-prototype replaces it with a rule-based assistant that runs offline, so it needs no API
-key and costs nothing. Explanations and chat replies are templates filled in with each
-user's own numbers.
+**Accounts and plans:** users sign up with a username and password.
+
+| | Free | Premium |
+|---|---|---|
+| Projections and what-if scenarios | ✅ | ✅ |
+| Saved scenarios | Up to 3 | Unlimited |
+| Assistant (explanations and chat) | Built-in, offline | OpenAI (when a key is set up) |
+
+Upgrading is a **demo button with no payment**. The plan rules are enforced by the
+FastAPI back end, so they can't be bypassed from the page.
 
 ## Project layout
 
@@ -37,7 +43,8 @@ retirewise/
 │   ├── main.py          FastAPI endpoints
 │   ├── calculator.py    Retirement math (pure Python, easy to test)
 │   ├── schemas.py       Pydantic models that validate requests
-│   ├── ai.py            Rule-based explanations and chat replies (offline)
+│   ├── auth.py          Password hashing, login sessions, plan limits
+│   ├── ai.py            Built-in assistant (all users) + OpenAI (Premium)
 │   └── database.py      SQLAlchemy models; PostgreSQL or SQLite
 ├── frontend/
 │   └── app.py           Streamlit UI following Figure 2
@@ -168,10 +175,24 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs where you can try e
 | GET | `/health` | Check the API is running |
 | POST | `/projection` | Baseline projection + compare to goal |
 | POST | `/scenario` | Baseline vs. what-if comparison |
-| POST | `/explain` | Plain-language explanation of results |
-| POST | `/chat` | "Ask RetireWise" chat assistant |
-| POST | `/scenarios` | Save a scenario to the database |
-| GET | `/scenarios` | List saved scenarios |
+| POST | `/auth/register` | Create an account (starts on Free) |
+| POST | `/auth/login` | Log in; returns a session token |
+| POST | `/auth/logout` | End the session |
+| GET | `/me` | Username, plan and scenario usage |
+| POST | `/me/upgrade`, `/me/downgrade` | Switch plans (demo, no payment) |
+| POST | `/explain` 🔒 | Explanation of results (OpenAI for Premium) |
+| POST | `/chat` 🔒 | "Ask RetireWise" chat assistant (OpenAI for Premium) |
+| POST | `/scenarios` 🔒 | Save a scenario (Free: max 3) |
+| GET | `/scenarios` 🔒 | List your saved scenarios |
+| DELETE | `/scenarios/{id}` 🔒 | Delete one of your scenarios |
+
+🔒 = needs a login. Send the token from `/auth/login` as the header
+`Authorization: Bearer <token>`. In the `/docs` page, click **Authorize** and paste it.
+
+**How accounts are stored:** passwords are hashed with PBKDF2-SHA256 and a random salt
+(`auth.py`), so the database never holds anyone's real password. Each login creates a
+random session token that lasts 7 days; the database stores only a hash of it. Each user
+sees and deletes only their own scenarios.
 
 `schemas.py` uses Pydantic to reject bad input automatically, e.g. a contribution
 rate of 200% returns a 422 error before it ever reaches the calculator.
@@ -186,7 +207,9 @@ This runs the back end inside Streamlit, so you don't need uvicorn running. To u
 separately running API instead (as Docker does), set `RETIREWISE_API_URL` first, e.g.
 `RETIREWISE_API_URL=http://127.0.0.1:8000`.
 
-It opens at http://localhost:8501 and walks through the Figure 2 flow:
+It opens at http://localhost:8501 on a **log in / create account** page. After
+logging in, the sidebar shows your plan, scenario usage, **⭐ Upgrade to Premium** and
+**Log out**, and the page walks through the Figure 2 flow:
 
 1. **Enter financial information** — sidebar inputs
 2. **Set retirement goal** — sidebar
@@ -219,6 +242,18 @@ The app's colors live in `.streamlit/config.toml` (page, sidebar, buttons, slide
 chart colors). Change a value there and refresh the page to see it. The two charts set
 their line colors in `frontend/app.py` (the `color=[...]` part of each `st.line_chart`).
 
+### Turning on OpenAI for Premium
+
+Without a key, everyone (including Premium) gets the built-in assistant. To turn on
+OpenAI answers for Premium accounts:
+
+- **Locally / Docker:** put `OPENAI_API_KEY=sk-...` in `.env` and restart.
+- **Streamlit Cloud:** open the app's **Settings → Secrets** and add
+  `OPENAI_API_KEY = "sk-..."`, then save.
+
+Never put the key in code or commit it. If OpenAI fails (bad key, no credit, network),
+Premium users automatically get the built-in answer with a short notice.
+
 ## Step 6 — Connect PostgreSQL
 
 1. Install PostgreSQL (postgresql.org/download) and create a database:
@@ -244,7 +279,10 @@ contribution rate, employer match, savings, and retirement age are reflected in 
 projections — plus a hand-checkable zero-return case and match-cap edge cases.
 
 **HTTPX**: `test_api.py` uses FastAPI's `TestClient` (built on HTTPX) to call every
-endpoint, check valid and invalid requests, and confirm save/list works with the database.
+endpoint. It covers sign-up and login rules, passwords never stored in plain text,
+logged-out access being blocked, the Free 3-scenario limit, Premium being unlimited,
+users only seeing their own scenarios, and Free vs. Premium assistant routing. OpenAI is
+replaced by a fake in the tests, so they need no key and cost nothing.
 
 **Postman** (manual testing): with uvicorn running, create a POST request to
 `http://127.0.0.1:8000/projection`, set Body → raw → JSON:
@@ -282,8 +320,10 @@ Every push to `main` updates the app automatically.
 - **Private repo → private app.** Invite teammates with the **Share** button
   (top right of the app) by email; they sign in with Google or an emailed link. Your
   account can have only one private app at a time.
-- **Saved scenarios** are kept in a temporary SQLite file on Streamlit's servers and
-  disappear when the app restarts or goes to sleep. That's fine for demos.
+- **Accounts and saved scenarios** are kept in a temporary SQLite file on Streamlit's
+  servers and **disappear when the app restarts or goes to sleep**, so people may need
+  to sign up again. Fine for demos; for lasting accounts, add a hosted PostgreSQL
+  database's address as a `DATABASE_URL` secret.
 - Apps sleep after a period with no visitors; anyone opening the link can wake it.
 
 ## Deploy to Render (public URL)

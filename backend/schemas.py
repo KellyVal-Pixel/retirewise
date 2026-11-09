@@ -1,4 +1,5 @@
 """Request/response models that FastAPI uses to validate data."""
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -60,3 +61,24 @@ class ChatRequest(BaseModel):
         if not v[-1].content.strip():
             raise ValueError("Please type a question.")
         return v
+
+
+# ---- Accounts ----
+
+class Credentials(BaseModel):
+    username: str = Field(..., min_length=3, max_length=30)
+    password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def clean_username(cls, v):
+        v = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{3,30}", v):
+            raise ValueError("Usernames can use letters, numbers, dots, dashes and underscores (3-30 characters).")
+        return v
+
+
+class LoginRequest(BaseModel):
+    # No length rules here, so a wrong guess just gets "incorrect username or password"
+    username: str = Field(..., max_length=100)
+    password: str = Field(..., max_length=200)
