@@ -4,7 +4,7 @@ Follows Figure 2 (User Experience): enter info -> set goal -> baseline projectio
 -> compare to goal -> what-if scenarios -> AI explanation -> compare outcomes.
 
 Users log in first. Free accounts can save up to 3 scenarios and use the
-built-in assistant; Premium accounts get unlimited scenarios and OpenAI answers.
+built-in assistant; Premium accounts get unlimited scenarios and Google Gemini answers.
 The rules are enforced by the FastAPI back end, not just hidden in the page.
 
 Two ways to reach the FastAPI back end:
@@ -32,11 +32,33 @@ st.set_page_config(page_title="RetireWise", page_icon=str(LOGO), layout="wide")
 API_URL = os.getenv("RETIREWISE_API_URL", "").strip()
 
 
+BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
+# Reload order: modules that others import come first
+BACKEND_MODULES = ["calculator", "database", "auth", "schemas", "ai", "market", "main"]
+
+
+def backend_fingerprint() -> str:
+    """Changes whenever any back-end file changes (e.g. after a git push)."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in sorted(BACKEND_DIR.glob("*.py")):
+        h.update(f.name.encode() + f.read_bytes())
+    return h.hexdigest()
+
+
 @st.cache_resource
-def get_client():
+def get_client(fingerprint: str):
     if API_URL:
         return httpx.Client(base_url=API_URL, timeout=90)  # free hosting can take ~1 min to wake
-    # Built-in mode: call the FastAPI app directly, without a network server
+    # Built-in mode: call the FastAPI app directly, without a network server.
+    # Streamlit only reloads files next to app.py, so when the back-end code
+    # changes (new fingerprint) reload its modules here; otherwise Streamlit
+    # Cloud keeps running the old back end after a push.
+    import importlib
+    for name in BACKEND_MODULES:
+        module = sys.modules.get(f"backend.{name}")
+        if module is not None:
+            importlib.reload(module)
     from fastapi.testclient import TestClient
     from backend.database import init_db
     from backend.main import app
@@ -44,7 +66,7 @@ def get_client():
     return TestClient(app)
 
 
-client = get_client()
+client = get_client("" if API_URL else backend_fingerprint())
 
 
 def api(method: str, path: str, payload: dict | None = None):
@@ -139,7 +161,7 @@ def login_page():
             "| | Free | Premium |\n|---|---|---|\n"
             "| Projections and what-if scenarios | ✅ | ✅ |\n"
             "| Saved scenarios | Up to 3 | Unlimited |\n"
-            "| Assistant | Built-in | OpenAI-powered |"
+            "| Assistant | Built-in | Google Gemini |"
         )
 
 
@@ -161,17 +183,20 @@ premium = account["plan"] == "premium"
 # Main app
 # =====================================================================
 
-# Top-left: ☰ menu, then the logo
+# Header: logo on the left, ☰ menu on the right
 st.markdown("""
 <style>
 /* Show just the three-line icon (hide Streamlit's dropdown arrow) */
 .st-key-nav_menu [data-testid="stPopoverButton"] div[aria-hidden="true"] { display: none; }
 .st-key-nav_menu [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] { font-size: 1.6rem; }
 .st-key-nav_menu [data-testid="stPopoverButton"] { border: none; background: transparent; padding: 0.25rem; }
+/* Logo on the left, menu on the right */
+.st-key-app_header { flex-direction: row-reverse; }
 </style>
 """, unsafe_allow_html=True)
 # A horizontal container keeps the menu and logo side by side, even on phones
-header = st.container(horizontal=True, vertical_alignment="center", gap="medium", wrap=False)
+header = st.container(horizontal=True, vertical_alignment="center", gap="medium", wrap=False,
+                      horizontal_alignment="distribute", key="app_header")
 with header.popover("", icon=":material/menu:", help="Menu", key="nav_menu"):
     st.markdown("**Go to**")
     st.markdown("- [📈 Your projection](#projection)\n"
@@ -196,8 +221,8 @@ with st.sidebar:
         if premium:
             st.markdown(":green-badge[⭐ Premium]")
             st.caption("Unlimited scenarios · "
-                       + ("OpenAI assistant" if account["openai_enabled"]
-                          else "OpenAI not set up on this server; using the built-in assistant"))
+                       + ("Gemini assistant" if account["ai_enabled"]
+                          else "Gemini not set up on this server; using the built-in assistant"))
         else:
             used, limit = account["scenario_count"], account["scenario_limit"]
             st.markdown(":gray-badge[Free plan]")
@@ -293,7 +318,7 @@ elif err:
     st.error(err)
 
 # ---- Step 6: Explanation ----
-SOURCE_LABEL = {"openai": "✨ Answered by OpenAI (Premium)", "local": "Built-in assistant"}
+SOURCE_LABEL = {"gemini": "✨ Answered by Gemini (Premium)", "local": "Built-in assistant"}
 
 st.subheader("5. Explain my results", anchor="explain")
 if st.button("Explain my results"):
@@ -362,10 +387,15 @@ elif err:
 # 10 years? After the cycle, the scenario's own expected return resumes.
 
 @st.cache_data(show_spinner=False)
-def market_history():
+def market_history(fingerprint: str):
+    """Returns the market history, or None if the back end couldn't provide it.
+
+    fingerprint makes Streamlit re-fetch when the back-end code changes.
+    Raising inside a cached function would skip caching, so this checks the
+    status instead (the built-in back end may use httpx2, whose errors differ).
+    """
     r = client.get("/market-history")
-    r.raise_for_status()
-    return r.json()
+    return None if r.is_error else r.json()
 
 
 def pct(x: float) -> str:
@@ -390,96 +420,103 @@ def apply_preset():
 
 
 st.subheader("7. Compare to market cycles", anchor="market-test")
-hist = market_history()
-MKT_MIN, MKT_MAX = hist["slider"]["min"], hist["slider"]["max"]
-st.session_state.setdefault("mkt_return", 0.0)
-st.session_state.setdefault("market_pick", "current")
-
-options = {"current": "Current plan (sidebar inputs)"}
-options.update({sc["id"]: f"Saved: {sc['name']}" for sc in (saved_list or [])})
-if st.session_state.market_pick not in options:  # e.g. the scenario was deleted
-    st.session_state.market_pick = "current"
-
-m1, m2 = st.columns([3, 2])
-pick = m1.selectbox("Scenario to test", list(options), format_func=options.get, key="market_pick")
-cycle = m2.segmented_control("Market cycle length", [5, 10], default=10, required=True,
-                             format_func=lambda y: f"{y} years", key="mkt_cycle") or 10
-test_inputs = baseline if pick == "current" else next(sc["inputs"] for sc in saved_list
-                                                      if sc["id"] == pick)
-
-stats = hist["cycles"][str(cycle)]
-st.caption(f"Pick the market's **average yearly return over the next {cycle} years**. "
-           f"After the cycle, the scenario's own expected return "
-           f"({test_inputs['annual_return'] * 100:.1f}%) resumes. Since 1928 the S&P 500 has "
-           f"averaged {hist['long_run_average']}%/yr; across {stats['count']} past {cycle}-year "
-           f"cycles the worst was {pct(stats['worst']['return'])}/yr ({stats['worst']['label']}), "
-           f"the best {pct(stats['best']['return'])}/yr ({stats['best']['label']}), and "
-           f"{stats['share_negative']}% were negative.")
-
-minus, slider_col, plus = st.columns([0.6, 10, 0.6], vertical_alignment="bottom")
-minus.button("➖", on_click=nudge, args=(-1,), help="1% lower", key="mkt_minus", width="stretch")
-plus.button("➕", on_click=nudge, args=(1,), help="1% higher", key="mkt_plus", width="stretch")
-market_pct = slider_col.slider(
-    f"Market average per year during the {cycle}-year cycle",
-    float(MKT_MIN), float(MKT_MAX), step=0.1, format="%+.1f%%", key="mkt_return")
-
-st.pills("Past cycles", [p["return"] for p in stats["presets"]],
-         format_func=lambda r: f"{pct(r)} · " + next(p["label"] for p in stats["presets"]
-                                                    if p["return"] == r),
-         key="mkt_preset", on_change=apply_preset,
-         help="Set the slider to what the market actually averaged in a past cycle")
-
-res, err = api("POST", "/market-cycle", {"inputs": test_inputs,
-                                         "market_return": market_pct / 100, "cycle_years": cycle})
-if res:
-    end, ret = res["at_cycle_end"], res["at_retirement"]
-    k1, k2, k3 = st.columns(3)
-    k1.metric(f"At age {res['cycle_end_age']} (end of cycle)", f"${end['market']:,.0f}",
-              delta=signed_money(end["difference"]) + " vs. plan",
-              delta_color="normal")
-    k2.metric(f"At retirement (age {test_inputs['retirement_age']})", f"${ret['market']:,.0f}",
-              delta=signed_money(ret["difference"]) + " vs. plan",
-              delta_color="normal")
-    goal_gap = res["market"]["gap"]
-    k3.metric("Versus goal", f"${abs(goal_gap):,.0f}",
-              delta="Surplus" if goal_gap <= 0 else "Short of goal",
-              delta_color="normal" if goal_gap <= 0 else "inverse")
-    if res["cycle_years"] < cycle:
-        st.caption(f"Only {res['cycle_years']} years until retirement, so the cycle is shortened.")
-
-    chart = pd.DataFrame({
-        "Plan's expected return": pd.Series({r["age"]: r["balance"] for r in res["plan"]["yearly"]}),
-        f"Market {pct(market_pct)}/yr for {res['cycle_years']} yrs":
-            pd.Series({r["age"]: r["balance"] for r in res["market"]["yearly"]}),
-    })
-    st.line_chart(chart, color=["#1b5e20", "#c0a020"])
-
-    # Quick side-by-side: -10%, 0%, +10% and the typical past cycle
-    rows = []
-    for label, r in (("Market −10%/yr", -10.0), ("Market 0%/yr", 0.0),
-                     ("Market +10%/yr", 10.0), (f"Typical past cycle ({pct(stats['median'])}/yr)",
-                                                stats["median"])):
-        q, _ = api("POST", "/market-cycle", {"inputs": test_inputs, "market_return": r / 100,
-                                             "cycle_years": cycle})
-        if q:
-            rows.append({"Scenario": label,
-                         f"Balance at age {q['cycle_end_age']}": f"${q['at_cycle_end']['market']:,.0f}",
-                         "Balance at retirement": f"${q['at_retirement']['market']:,.0f}",
-                         "vs. goal": ("✅ " if q["market"]["on_track"] else "⚠️ ")
-                                     + f"${abs(q['market']['gap']):,.0f} "
-                                     + ("surplus" if q["market"]["on_track"] else "short")})
-    st.markdown(f"**Quick comparison over a {cycle}-year cycle**")
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-    st.caption("Source: " + hist["source"] + ". Past returns don't predict future returns. "
-               "Educational only, not financial advice.")
+try:
+    hist = market_history("" if API_URL else backend_fingerprint())
+except Exception:  # e.g. the API server can't be reached
+    hist = None
+if hist is None:
+    st.warning("The market cycle comparison isn't available right now. If you just updated "
+               "the app, reboot it (Streamlit Cloud: Manage app → ⋮ → Reboot app).")
 else:
-    st.error(err)
+    MKT_MIN, MKT_MAX = hist["slider"]["min"], hist["slider"]["max"]
+    st.session_state.setdefault("mkt_return", 0.0)
+    st.session_state.setdefault("market_pick", "current")
+
+    options = {"current": "Current plan (sidebar inputs)"}
+    options.update({sc["id"]: f"Saved: {sc['name']}" for sc in (saved_list or [])})
+    if st.session_state.market_pick not in options:  # e.g. the scenario was deleted
+        st.session_state.market_pick = "current"
+
+    m1, m2 = st.columns([3, 2])
+    pick = m1.selectbox("Scenario to test", list(options), format_func=options.get, key="market_pick")
+    cycle = m2.segmented_control("Market cycle length", [5, 10], default=10, required=True,
+                                 format_func=lambda y: f"{y} years", key="mkt_cycle") or 10
+    test_inputs = baseline if pick == "current" else next(sc["inputs"] for sc in saved_list
+                                                          if sc["id"] == pick)
+
+    stats = hist["cycles"][str(cycle)]
+    st.caption(f"Pick the market's **average yearly return over the next {cycle} years**. "
+               f"After the cycle, the scenario's own expected return "
+               f"({test_inputs['annual_return'] * 100:.1f}%) resumes. Since 1928 the S&P 500 has "
+               f"averaged {hist['long_run_average']}%/yr; across {stats['count']} past {cycle}-year "
+               f"cycles the worst was {pct(stats['worst']['return'])}/yr ({stats['worst']['label']}), "
+               f"the best {pct(stats['best']['return'])}/yr ({stats['best']['label']}), and "
+               f"{stats['share_negative']}% were negative.")
+
+    minus, slider_col, plus = st.columns([0.6, 10, 0.6], vertical_alignment="bottom")
+    minus.button("➖", on_click=nudge, args=(-1,), help="1% lower", key="mkt_minus", width="stretch")
+    plus.button("➕", on_click=nudge, args=(1,), help="1% higher", key="mkt_plus", width="stretch")
+    market_pct = slider_col.slider(
+        f"Market average per year during the {cycle}-year cycle",
+        float(MKT_MIN), float(MKT_MAX), step=0.1, format="%+.1f%%", key="mkt_return")
+
+    st.pills("Past cycles", [p["return"] for p in stats["presets"]],
+             format_func=lambda r: f"{pct(r)} · " + next(p["label"] for p in stats["presets"]
+                                                        if p["return"] == r),
+             key="mkt_preset", on_change=apply_preset,
+             help="Set the slider to what the market actually averaged in a past cycle")
+
+    res, err = api("POST", "/market-cycle", {"inputs": test_inputs,
+                                             "market_return": market_pct / 100, "cycle_years": cycle})
+    if res:
+        end, ret = res["at_cycle_end"], res["at_retirement"]
+        k1, k2, k3 = st.columns(3)
+        k1.metric(f"At age {res['cycle_end_age']} (end of cycle)", f"${end['market']:,.0f}",
+                  delta=signed_money(end["difference"]) + " vs. plan",
+                  delta_color="normal")
+        k2.metric(f"At retirement (age {test_inputs['retirement_age']})", f"${ret['market']:,.0f}",
+                  delta=signed_money(ret["difference"]) + " vs. plan",
+                  delta_color="normal")
+        goal_gap = res["market"]["gap"]
+        k3.metric("Versus goal", f"${abs(goal_gap):,.0f}",
+                  delta="Surplus" if goal_gap <= 0 else "Short of goal",
+                  delta_color="normal" if goal_gap <= 0 else "inverse")
+        if res["cycle_years"] < cycle:
+            st.caption(f"Only {res['cycle_years']} years until retirement, so the cycle is shortened.")
+
+        chart = pd.DataFrame({
+            "Plan's expected return": pd.Series({r["age"]: r["balance"] for r in res["plan"]["yearly"]}),
+            f"Market {pct(market_pct)}/yr for {res['cycle_years']} yrs":
+                pd.Series({r["age"]: r["balance"] for r in res["market"]["yearly"]}),
+        })
+        st.line_chart(chart, color=["#1b5e20", "#c0a020"])
+
+        # Quick side-by-side: -10%, 0%, +10% and the typical past cycle
+        rows = []
+        for label, r in (("Market −10%/yr", -10.0), ("Market 0%/yr", 0.0),
+                         ("Market +10%/yr", 10.0), (f"Typical past cycle ({pct(stats['median'])}/yr)",
+                                                    stats["median"])):
+            q, _ = api("POST", "/market-cycle", {"inputs": test_inputs, "market_return": r / 100,
+                                                 "cycle_years": cycle})
+            if q:
+                rows.append({"Scenario": label,
+                             f"Balance at age {q['cycle_end_age']}": f"${q['at_cycle_end']['market']:,.0f}",
+                             "Balance at retirement": f"${q['at_retirement']['market']:,.0f}",
+                             "vs. goal": ("✅ " if q["market"]["on_track"] else "⚠️ ")
+                                         + f"${abs(q['market']['gap']):,.0f} "
+                                         + ("surplus" if q["market"]["on_track"] else "short")})
+        st.markdown(f"**Quick comparison over a {cycle}-year cycle**")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption("Source: " + hist["source"] + ". Past returns don't predict future returns. "
+                   "Educational only, not financial advice.")
+    else:
+        st.error(err)
 
 # ---- Ask RetireWise: floating chat widget ----
 # A chat bubble pinned to the bottom-right corner that opens a small chat
 # window. Same memory pattern as the workshop's chat_with_memory example:
 # the conversation lives in st.session_state and is sent each turn.
-# Free accounts get the built-in assistant; Premium accounts get OpenAI.
+# Free accounts get the built-in assistant; Premium accounts get Google Gemini.
 
 st.session_state.setdefault("messages", [])
 st.session_state.setdefault("chat_error", None)
@@ -536,7 +573,7 @@ widget = st.popover("💬 Ask RetireWise", type="primary", key="chat_widget",
                     on_change="rerun", width=380)
 with widget:
     st.markdown("**Ask RetireWise**")
-    st.caption(("✨ Premium: answers by OpenAI. " if account["openai_enabled"]
+    st.caption(("✨ Premium: answers by Gemini. " if account["ai_enabled"]
                 else "Built-in assistant. ") + "Educational only, not financial advice.")
 
     history_box = st.container(height=320)
@@ -549,8 +586,8 @@ with widget:
             with st.chat_message(m["role"], avatar=AVATARS[m["role"]]):
                 # Escape "$" so amounts like $757,822 aren't treated as math formulas
                 st.markdown(m["content"].replace("$", "\\$"))
-                if m["role"] == "assistant" and m.get("source") == "openai":
-                    st.caption("✨ OpenAI")
+                if m["role"] == "assistant" and m.get("source") == "gemini":
+                    st.caption("✨ Gemini")
                 if m.get("notice"):
                     st.caption("⚠️ " + m["notice"])
 

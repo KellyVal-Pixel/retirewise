@@ -27,8 +27,8 @@ services:
     command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
       DATABASE_URL: postgresql+psycopg2://retirewise:retirewise@db:5432/retirewise
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}      # read from .env; used for Premium accounts
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}      # read from .env; used for Premium accounts
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
     ports:
       - "8000:8000"
     volumes:

@@ -3,9 +3,19 @@
 Two assistants:
   - Built-in (all accounts): rule-based templates filled in with the user's own
     numbers. Runs offline, no API key.
-  - OpenAI (Premium accounts): used when the server has OPENAI_API_KEY set.
-    If the key is missing or OpenAI fails, Premium users get the built-in
-    answer instead, with a short notice.
+  - Google Gemini (Premium accounts): used when the server is set up for Gemini,
+    either with a Gemini API key (Google AI Studio) or a Vertex AI project.
+    If Gemini isn't set up or fails, Premium users get the built-in answer
+    instead, with a short notice.
+
+Gemini settings (environment variables / .env / Streamlit secrets):
+  GEMINI_API_KEY           Gemini API key from aistudio.google.com   (simplest)
+  -- or, for Vertex AI --
+  GOOGLE_CLOUD_PROJECT     your Google Cloud project ID
+  GOOGLE_CLOUD_LOCATION    region, default "global"
+                           (needs Google credentials, e.g. `gcloud auth
+                           application-default login` on your computer)
+  GEMINI_MODEL             optional, default "gemini-3.5-flash-lite"
 """
 import os
 
@@ -77,8 +87,10 @@ def local_chat_reply(question: str, inputs: dict, result: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# OpenAI (Premium)
+# Google Gemini (Premium)
 # ---------------------------------------------------------------------------
+
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = (
     "You are the RetireWise assistant. You help people new to investing understand "
@@ -90,32 +102,61 @@ SYSTEM_PROMPT = (
     "User's inputs: {inputs}\nProjection summary: {summary}"
 )
 
-FALLBACK_NOTICE = "OpenAI is unavailable right now, so this is the built-in assistant's answer."
+FALLBACK_NOTICE = "Gemini is unavailable right now, so this is the built-in assistant's answer."
 
 
-def openai_available() -> bool:
-    return bool(os.getenv("OPENAI_API_KEY"))
+def _api_key() -> str | None:
+    return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 
-def _openai_complete(messages: list[dict], inputs: dict, result: dict) -> str:
-    from openai import OpenAI
+def gemini_available() -> bool:
+    """True when the server has a Gemini API key or a Vertex AI project configured."""
+    return bool(_api_key() or os.getenv("GOOGLE_CLOUD_PROJECT"))
+
+
+def _gemini_client():
+    from google import genai
+    from google.genai import types
+    http = types.HttpOptions(timeout=60_000)  # milliseconds
+    if _api_key():
+        return genai.Client(api_key=_api_key(), http_options=http)
+    return genai.Client(vertexai=True, project=os.getenv("GOOGLE_CLOUD_PROJECT"),
+                        location=os.getenv("GOOGLE_CLOUD_LOCATION", "global"),
+                        http_options=http)
+
+
+def _gemini_complete(messages: list[dict], inputs: dict, result: dict) -> str:
+    from google.genai import types
     summary = {k: v for k, v in result.items() if k != "yearly"}
-    system = SYSTEM_PROMPT.format(inputs=inputs, summary=summary)
-    response = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=60).chat.completions.create(
-        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        messages=[{"role": "system", "content": system}, *messages],
-    )
-    return response.choices[0].message.content
+    # Gemini calls the assistant's turns "model" instead of "assistant"
+    contents = [types.Content(role="model" if m["role"] == "assistant" else "user",
+                              parts=[types.Part.from_text(text=m["content"])])
+                for m in messages]
+    # Keep the client in a variable: if it's garbage-collected mid-request,
+    # the SDK closes its connection and the request fails.
+    client = _gemini_client()
+    try:
+        response = client.models.generate_content(
+            model=os.getenv("GEMINI_MODEL", DEFAULT_MODEL),
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT.format(inputs=inputs, summary=summary)),
+        )
+    finally:
+        client.close()
+    if not response.text:
+        raise RuntimeError("Gemini returned an empty answer")
+    return response.text
 
 
 def explain(inputs: dict, result: dict, premium: bool = False) -> dict:
-    """Returns {"explanation", "source": "openai"|"local", "notice"}."""
-    if premium and openai_available():
+    """Returns {"explanation", "source": "gemini"|"local", "notice"}."""
+    if premium and gemini_available():
         try:
-            text = _openai_complete(
+            text = _gemini_complete(
                 [{"role": "user", "content": "Explain my retirement projection in under 150 words."}],
                 inputs, result)
-            return {"explanation": text, "source": "openai", "notice": None}
+            return {"explanation": text, "source": "gemini", "notice": None}
         except Exception:
             return {"explanation": local_explain(inputs, result), "source": "local",
                     "notice": FALLBACK_NOTICE}
@@ -123,14 +164,14 @@ def explain(inputs: dict, result: dict, premium: bool = False) -> dict:
 
 
 def chat_reply(messages: list[dict], inputs: dict, result: dict, premium: bool = False) -> dict:
-    """Returns {"reply", "source": "openai"|"local", "notice"}.
+    """Returns {"reply", "source": "gemini"|"local", "notice"}.
 
-    OpenAI receives the whole conversation so it remembers earlier turns;
+    Gemini receives the whole conversation so it remembers earlier turns;
     the built-in assistant answers the latest question.
     """
-    if premium and openai_available():
+    if premium and gemini_available():
         try:
-            return {"reply": _openai_complete(messages, inputs, result), "source": "openai",
+            return {"reply": _gemini_complete(messages, inputs, result), "source": "gemini",
                     "notice": None}
         except Exception:
             return {"reply": local_chat_reply(messages[-1]["content"], inputs, result),

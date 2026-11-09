@@ -45,7 +45,7 @@ def account_info(user: User) -> dict:
         "plan": user.plan,
         "scenario_count": len(user.scenarios),
         "scenario_limit": limit,                         # None means unlimited
-        "openai_enabled": user.plan == "premium" and ai.openai_available(),
+        "ai_enabled": user.plan == "premium" and ai.gemini_available(),
     }
 
 
@@ -136,7 +136,7 @@ def downgrade(user: User = Depends(get_current_user), db: Session = Depends(get_
     return account_info(user)
 
 
-# ---- Assistant (local for Free, OpenAI for Premium) ----
+# ---- Assistant (built-in for Free, Gemini for Premium) ----
 
 @app.post("/explain")
 def explain(req: ExplainRequest, user: User = Depends(get_current_user)):

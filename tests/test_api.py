@@ -3,7 +3,8 @@ import os
 import uuid
 
 os.environ["DATABASE_URL"] = "sqlite:///./test_retirewise.db"
-os.environ.pop("OPENAI_API_KEY", None)  # tests never call the real OpenAI
+for _var in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT"):
+    os.environ.pop(_var, None)  # tests never call the real Gemini
 
 import pytest
 from fastapi.testclient import TestClient
@@ -227,63 +228,82 @@ def test_chat_rejects_invalid_requests(client, auth, messages):
     assert chat(client, auth, messages).status_code == 422
 
 
-class FakeOpenAI:
-    """Stands in for the OpenAI client so tests need no key and cost nothing."""
-    calls = []
+class FakeGemini:
+    """Stands in for google.genai.Client so tests need no key and cost nothing."""
+    calls = []        # (system_instruction, [(role, text), ...]) per request
+    clients = []      # constructor kwargs, to check API key vs. Vertex AI
     fail = False
 
-    def __init__(self, api_key, timeout=None):
-        self.chat = self
-        self.completions = self
+    def __init__(self, **kwargs):
+        FakeGemini.clients.append(kwargs)
+        self.models = self
 
-    def create(self, model, messages):
-        if FakeOpenAI.fail:
+    def generate_content(self, model, contents, config):
+        if FakeGemini.fail:
             raise RuntimeError("network down")
-        FakeOpenAI.calls.append(messages)
-        msg = type("M", (), {"content": "OpenAI answer"})
-        return type("R", (), {"choices": [type("C", (), {"message": msg})]})
+        FakeGemini.calls.append((config.system_instruction,
+                                 [(c.role, c.parts[0].text) for c in contents]))
+        return type("R", (), {"text": "Gemini answer"})
+
+    def close(self):
+        pass
 
 
 @pytest.fixture
-def fake_openai(monkeypatch):
-    import openai
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
-    FakeOpenAI.calls, FakeOpenAI.fail = [], False
-    return FakeOpenAI
+def fake_gemini(monkeypatch):
+    from google import genai
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(genai, "Client", FakeGemini)
+    FakeGemini.calls, FakeGemini.clients, FakeGemini.fail = [], [], False
+    return FakeGemini
 
 
-def test_premium_chat_uses_openai_with_full_history(client, fake_openai):
+def test_premium_chat_uses_gemini_with_full_history(client, fake_gemini):
     _, headers = new_user(client, plan="premium")
     msgs = [{"role": "user", "content": "Am I on track?"},
             {"role": "assistant", "content": "Not yet."},
             {"role": "user", "content": "What should I change first?"}]
     body = chat(client, headers, msgs).json()
-    assert body == {"reply": "OpenAI answer", "source": "openai", "notice": None}
-    sent = fake_openai.calls[-1]
-    assert sent[0]["role"] == "system" and sent[1:] == msgs
+    assert body == {"reply": "Gemini answer", "source": "gemini", "notice": None}
+    system, turns = fake_gemini.calls[-1]
+    assert "RetireWise assistant" in system and "1000000" in system
+    # Every earlier turn is sent; Gemini calls the assistant "model"
+    assert turns == [("user", "Am I on track?"), ("model", "Not yet."),
+                     ("user", "What should I change first?")]
+    assert fake_gemini.clients[-1]["api_key"] == "test-key"
 
 
-def test_premium_explain_uses_openai(client, fake_openai):
+def test_premium_explain_uses_gemini(client, fake_gemini):
     _, headers = new_user(client, plan="premium")
     result = client.post("/projection", json=PAYLOAD).json()
     body = client.post("/explain", json={"inputs": PAYLOAD, "result": result}, headers=headers).json()
-    assert body["source"] == "openai" and body["explanation"] == "OpenAI answer"
-    assert client.get("/me", headers=headers).json()["openai_enabled"] is True
+    assert body["source"] == "gemini" and body["explanation"] == "Gemini answer"
+    assert client.get("/me", headers=headers).json()["ai_enabled"] is True
 
 
-def test_free_user_never_reaches_openai(client, fake_openai, auth):
+def test_free_user_never_reaches_gemini(client, fake_gemini, auth):
     body = chat(client, auth, [{"role": "user", "content": "Am I on track?"}]).json()
-    assert body["source"] == "local" and fake_openai.calls == []
-    assert client.get("/me", headers=auth).json()["openai_enabled"] is False
+    assert body["source"] == "local" and fake_gemini.calls == []
+    assert client.get("/me", headers=auth).json()["ai_enabled"] is False
 
 
-def test_premium_falls_back_when_openai_fails(client, fake_openai):
-    fake_openai.fail = True
+def test_premium_falls_back_when_gemini_fails(client, fake_gemini):
+    fake_gemini.fail = True
     _, headers = new_user(client, plan="premium")
     body = chat(client, headers, [{"role": "user", "content": "Am I on track?"}]).json()
     assert body["source"] == "local" and body["notice"]
     assert "Not yet" in body["reply"]
+
+
+def test_vertex_ai_project_used_when_no_api_key(client, fake_gemini, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "my-project")
+    _, headers = new_user(client, plan="premium")
+    body = chat(client, headers, [{"role": "user", "content": "Hi"}]).json()
+    assert body["source"] == "gemini"
+    assert fake_gemini.clients[-1]["vertexai"] is True
+    assert fake_gemini.clients[-1]["project"] == "my-project"
+    assert fake_gemini.clients[-1]["location"] == "global"
 
 
 def test_premium_without_key_uses_builtin(client):

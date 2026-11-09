@@ -30,7 +30,7 @@ the same API.
 |---|---|---|
 | Projections and what-if scenarios | ✅ | ✅ |
 | Saved scenarios | Up to 3 | Unlimited |
-| Assistant (explanations and chat) | Built-in, offline | OpenAI (when a key is set up) |
+| Assistant (explanations and chat) | Built-in, offline | Google Gemini (when set up) |
 
 Upgrading is a **demo button with no payment**. The plan rules are enforced by the
 FastAPI back end, so they can't be bypassed from the page.
@@ -45,7 +45,7 @@ retirewise/
 │   ├── schemas.py       Pydantic models that validate requests
 │   ├── auth.py          Password hashing, login sessions, plan limits
 │   ├── market.py        S&P 500 history 1928-2025 and market-cycle comparisons
-│   ├── ai.py            Built-in assistant (all users) + OpenAI (Premium)
+│   ├── ai.py            Built-in assistant (all users) + Google Gemini (Premium)
 │   └── database.py      SQLAlchemy models; PostgreSQL or SQLite
 ├── frontend/
 │   └── app.py           Streamlit UI following Figure 2
@@ -183,8 +183,8 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs where you can try e
 | POST | `/auth/logout` | End the session |
 | GET | `/me` | Username, plan and scenario usage |
 | POST | `/me/upgrade`, `/me/downgrade` | Switch plans (demo, no payment) |
-| POST | `/explain` 🔒 | Explanation of results (OpenAI for Premium) |
-| POST | `/chat` 🔒 | "Ask RetireWise" chat assistant (OpenAI for Premium) |
+| POST | `/explain` 🔒 | Explanation of results (Gemini for Premium) |
+| POST | `/chat` 🔒 | "Ask RetireWise" chat assistant (Gemini for Premium) |
 | POST | `/scenarios` 🔒 | Save a scenario (Free: max 3) |
 | GET | `/scenarios` 🔒 | List your saved scenarios |
 | DELETE | `/scenarios/{id}` 🔒 | Delete one of your scenarios |
@@ -270,17 +270,30 @@ The app's colors live in `.streamlit/config.toml` (page, sidebar, buttons, slide
 chart colors). Change a value there and refresh the page to see it. The two charts set
 their line colors in `frontend/app.py` (the `color=[...]` part of each `st.line_chart`).
 
-### Turning on OpenAI for Premium
+### Turning on Google Gemini for Premium
 
-Without a key, everyone (including Premium) gets the built-in assistant. To turn on
-OpenAI answers for Premium accounts:
+Without Gemini set up, everyone (including Premium) gets the built-in assistant.
+Premium accounts use Gemini through the `google-genai` SDK in `backend/ai.py`. There are
+two ways to connect it.
 
-- **Locally / Docker:** put `OPENAI_API_KEY=sk-...` in `.env` and restart.
-- **Streamlit Cloud:** open the app's **Settings → Secrets** and add
-  `OPENAI_API_KEY = "sk-..."`, then save.
+**Option 1: Gemini API key (simplest, works everywhere)**
 
-Never put the key in code or commit it. If OpenAI fails (bad key, no credit, network),
-Premium users automatically get the built-in answer with a short notice.
+1. Create a key at **aistudio.google.com/apikey**.
+2. **Locally / Docker:** in `.env` set `GEMINI_API_KEY=your-key`, then run
+   `docker compose up -d`.
+3. **Streamlit Cloud:** open the app's **Settings → Secrets**, add
+   `GEMINI_API_KEY = "your-key"` and save.
+
+**Option 2: Vertex AI (your Google Cloud project)**
+
+Set `GOOGLE_CLOUD_PROJECT` (and optionally `GOOGLE_CLOUD_LOCATION`, default `global`)
+instead of an API key. Vertex AI also needs Google Cloud credentials: on your own computer,
+run `gcloud auth application-default login`. Inside Docker or on Streamlit Cloud you'd need
+a service-account key, so Option 1 is easier there.
+
+The model defaults to `gemini-3.5-flash-lite`; change it with `GEMINI_MODEL` (for example
+`gemini-3.8-flash`). Never put keys in code or commit them. If Gemini fails (bad key,
+quota, network), Premium users automatically get the built-in answer with a short notice.
 
 ## Step 6 — Connect PostgreSQL
 
@@ -309,8 +322,10 @@ projections — plus a hand-checkable zero-return case and match-cap edge cases.
 **HTTPX**: `test_api.py` uses FastAPI's `TestClient` (built on HTTPX) to call every
 endpoint. It covers sign-up and login rules, passwords never stored in plain text,
 logged-out access being blocked, the Free 3-scenario limit, Premium being unlimited,
-users only seeing their own scenarios, and Free vs. Premium assistant routing. OpenAI is
-replaced by a fake in the tests, so they need no key and cost nothing.
+users only seeing their own scenarios, and Free vs. Premium assistant routing. Gemini is
+replaced by a fake in these tests, so they need no key and cost nothing.
+`test_gemini_sdk.py` additionally runs the real Gemini SDK against a local stand-in
+server to check the exact request it sends.
 
 **Postman** (manual testing): with uvicorn running, create a POST request to
 `http://127.0.0.1:8000/projection`, set Body → raw → JSON:
