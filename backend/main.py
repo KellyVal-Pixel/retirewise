@@ -11,12 +11,13 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend import ai
+from backend import ai, market
 from backend.auth import (bearer, create_session, end_session, get_current_user, hash_password,
                           scenario_limit, verify_password)
 from backend.calculator import RetirementInputs, project
 from backend.database import Scenario, User, get_db, init_db
 from backend.schemas import (ChatRequest, Credentials, ExplainRequest, LoginRequest,
+                             MarketCycleRequest,
                              ProjectionRequest, ProjectionResponse, SaveScenarioRequest,
                              ScenarioRequest)
 
@@ -66,6 +67,19 @@ def compare_scenarios(req: ScenarioRequest):
     what_if = run_projection(req.what_if)
     return {"baseline": base, "what_if": what_if,
             "difference": round(what_if["final_balance"] - base["final_balance"], 2)}
+
+
+@app.get("/market-history")
+def market_history():
+    """Real 5- and 10-year S&P 500 cycles (1928-2025) and slider presets."""
+    return market.history()
+
+
+@app.post("/market-cycle")
+def market_cycle(req: MarketCycleRequest):
+    """The plan vs. the same plan if the market averages market_return for one cycle."""
+    run_projection(req.inputs)  # validates ages etc.
+    return market.compare(req.inputs.model_dump(), req.market_return, req.cycle_years)
 
 
 # ---- Accounts ----

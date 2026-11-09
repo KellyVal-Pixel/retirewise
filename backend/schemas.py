@@ -82,3 +82,11 @@ class LoginRequest(BaseModel):
     # No length rules here, so a wrong guess just gets "incorrect username or password"
     username: str = Field(..., max_length=100)
     password: str = Field(..., max_length=200)
+
+
+# ---- Market cycles ----
+
+class MarketCycleRequest(BaseModel):
+    inputs: ProjectionRequest
+    market_return: float = Field(..., ge=-0.15, le=0.15)   # e.g. -0.10 = -10% a year
+    cycle_years: Literal[5, 10] = 10

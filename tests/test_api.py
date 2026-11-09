@@ -290,3 +290,23 @@ def test_premium_without_key_uses_builtin(client):
     _, headers = new_user(client, plan="premium")
     body = chat(client, headers, [{"role": "user", "content": "Am I on track?"}]).json()
     assert body["source"] == "local" and body["notice"] is None
+
+
+# ---- Market cycles ----
+
+def test_market_history_endpoint(client):
+    h = client.get("/market-history").json()
+    assert set(h["cycles"]) == {"5", "10"} and h["slider"] == {"min": -15, "max": 15}
+
+
+def test_market_cycle_endpoint(client):
+    r = client.post("/market-cycle", json={"inputs": PAYLOAD, "market_return": -0.10, "cycle_years": 5})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["at_cycle_end"]["difference"] < 0 and body["cycle_end_age"] == 35
+
+
+@pytest.mark.parametrize("extra", [{"market_return": 0.5}, {"market_return": 0, "cycle_years": 7}])
+def test_market_cycle_validation(client, extra):
+    payload = {"inputs": PAYLOAD, "market_return": 0, "cycle_years": 5, **extra}
+    assert client.post("/market-cycle", json=payload).status_code == 422

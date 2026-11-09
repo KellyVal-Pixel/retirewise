@@ -44,6 +44,7 @@ retirewise/
 │   ├── calculator.py    Retirement math (pure Python, easy to test)
 │   ├── schemas.py       Pydantic models that validate requests
 │   ├── auth.py          Password hashing, login sessions, plan limits
+│   ├── market.py        S&P 500 history 1928-2025 and market-cycle comparisons
 │   ├── ai.py            Built-in assistant (all users) + OpenAI (Premium)
 │   └── database.py      SQLAlchemy models; PostgreSQL or SQLite
 ├── frontend/
@@ -175,6 +176,8 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs where you can try e
 | GET | `/health` | Check the API is running |
 | POST | `/projection` | Baseline projection + compare to goal |
 | POST | `/scenario` | Baseline vs. what-if comparison |
+| GET | `/market-history` | Real 5- and 10-year S&P 500 cycles and slider presets |
+| POST | `/market-cycle` | A plan vs. the same plan in a given market cycle |
 | POST | `/auth/register` | Create an account (starts on Free) |
 | POST | `/auth/login` | Log in; returns a session token |
 | POST | `/auth/logout` | End the session |
@@ -218,6 +221,31 @@ logging in, the sidebar shows your plan, scenario usage, **⭐ Upgrade to Premiu
 5. **Explore what-if scenarios** — sliders for contribution, retirement age, returns
 6. **Receive explanation** — the **Explain my results** button calls `/explain`
 7. **Compare potential outcomes** — baseline vs. what-if chart and difference
+
+### ☰ Menu
+
+The three-line menu button in the top-left corner, right before the logo, opens
+links that jump to each section (projection, what-if, explanation, saved scenarios,
+market cycles), plus **Log out**.
+
+### Compare to market cycles (section 7)
+
+Tests the current plan, or any saved scenario (its **📊 Market test** button), against
+a market cycle:
+
+- **Cycle length:** 5 or 10 years.
+- **Slider from −15% to +15%, 0 in the middle**, with **➖ / ➕** buttons for 1% steps:
+  the market's average yearly return during the cycle. After the cycle, the scenario's
+  own expected return resumes.
+- **Past cycles:** presets taken from real S&P 500 history, e.g. the worst 5-year cycle
+  (1928–1932, −12.7%/yr), the 2000s "lost decade" (−1.0%/yr), and the typical (median)
+  cycle (+12.6%/yr for 5 years, +11.0%/yr for 10 years).
+- **Results:** balance at the end of the cycle and at retirement compared with the plan,
+  a chart, and a quick table for −10%, 0%, +10% and the typical cycle.
+
+History comes from annual S&P 500 total returns (dividends included), 1928–2025,
+published by Aswath Damodaran at NYU Stern. The cycle statistics are calculated in
+`backend/market.py` from those yearly returns.
 
 ### Ask RetireWise (chat assistant)
 

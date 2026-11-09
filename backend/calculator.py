@@ -38,7 +38,13 @@ def employer_match(salary: float, contribution_rate: float,
     return salary * matched_portion * match_rate
 
 
-def project(inputs: RetirementInputs) -> ProjectionResult:
+def project(inputs: RetirementInputs, yearly_returns: list[float] | None = None) -> ProjectionResult:
+    """Project savings year by year until retirement.
+
+    yearly_returns (optional) overrides the expected return for the first
+    years, e.g. [-0.05] * 5 for a five-year market downturn. Years beyond the
+    list use inputs.annual_return.
+    """
     if inputs.retirement_age <= inputs.current_age:
         raise ValueError("Retirement age must be greater than current age.")
     if not 0 <= inputs.contribution_rate <= 1:
@@ -49,12 +55,14 @@ def project(inputs: RetirementInputs) -> ProjectionResult:
     total_contrib = total_match = 0.0
     yearly = []
 
+    yearly_returns = yearly_returns or []
     for year, age in enumerate(range(inputs.current_age, inputs.retirement_age), start=1):
+        rate = yearly_returns[year - 1] if year <= len(yearly_returns) else inputs.annual_return
         contrib = salary * inputs.contribution_rate
         match = employer_match(salary, inputs.contribution_rate,
                                inputs.employer_match_rate, inputs.employer_match_cap)
         # Contributions are added through the year; simple model: add, then grow.
-        balance = (balance + contrib + match) * (1 + inputs.annual_return)
+        balance = (balance + contrib + match) * (1 + rate)
         total_contrib += contrib
         total_match += match
         yearly.append({"year": year, "age": age + 1, "balance": round(balance, 2),

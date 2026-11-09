@@ -161,9 +161,33 @@ premium = account["plan"] == "premium"
 # Main app
 # =====================================================================
 
-logo_col, title_col = st.columns([1, 6], vertical_alignment="center")
-logo_col.image(str(LOGO), width="stretch")
-title_col.caption("Educational retirement projections. Not financial advice.")
+# Top-left: ☰ menu, then the logo
+st.markdown("""
+<style>
+/* Show just the three-line icon (hide Streamlit's dropdown arrow) */
+.st-key-nav_menu [data-testid="stPopoverButton"] div[aria-hidden="true"] { display: none; }
+.st-key-nav_menu [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] { font-size: 1.6rem; }
+.st-key-nav_menu [data-testid="stPopoverButton"] { border: none; background: transparent; padding: 0.25rem; }
+</style>
+""", unsafe_allow_html=True)
+# A horizontal container keeps the menu and logo side by side, even on phones
+header = st.container(horizontal=True, vertical_alignment="center", gap="medium", wrap=False)
+with header.popover("", icon=":material/menu:", help="Menu", key="nav_menu"):
+    st.markdown("**Go to**")
+    st.markdown("- [📈 Your projection](#projection)\n"
+                "- [🔀 What-if scenarios](#what-if)\n"
+                "- [💡 Explain my results](#explain)\n"
+                "- [💾 Saved scenarios](#saved)\n"
+                "- [📊 Compare to market cycles](#market-test)")
+    st.divider()
+    st.caption(f"Signed in as **{account['username']}** · "
+               + ("⭐ Premium" if premium else "Free plan"))
+    if st.button("Log out", key="menu_logout", width="stretch"):
+        api("POST", "/auth/logout")
+        log_out_locally("You've been logged out.")
+        st.rerun()
+header.image(str(LOGO), width=140)
+st.caption("Educational retirement projections. Not financial advice.")
 
 # ---- Account box (top of sidebar) ----
 with st.sidebar:
@@ -230,7 +254,7 @@ if result is None:
     st.error(err)
     st.stop()
 
-st.subheader("3. Your baseline projection")
+st.subheader("3. Your baseline projection", anchor="projection")
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Projected balance", f"${result['final_balance']:,.0f}")
 c2.metric("Goal", f"${goal:,.0f}")
@@ -244,7 +268,7 @@ df["goal"] = goal
 st.line_chart(df[["balance", "goal"]], color=["#1b5e20", "#9ccc65"])  # dark green = balance, light green = goal
 
 # ---- Step 5: What-if scenarios ----
-st.subheader("4. Explore what-if scenarios")
+st.subheader("4. Explore what-if scenarios", anchor="what-if")
 w1, w2, w3 = st.columns(3)
 wi_contribution = w1.slider("What if I contributed (%)", 0, 50, int(contribution * 100), key="wi_c") / 100
 wi_retire = w2.slider("What if I retired at", current_age + 1, 100, retirement_age, key="wi_r")
@@ -271,7 +295,7 @@ elif err:
 # ---- Step 6: Explanation ----
 SOURCE_LABEL = {"openai": "✨ Answered by OpenAI (Premium)", "local": "Built-in assistant"}
 
-st.subheader("5. Explain my results")
+st.subheader("5. Explain my results", anchor="explain")
 if st.button("Explain my results"):
     with st.spinner("Thinking..."):
         exp, err = api("POST", "/explain", {"inputs": baseline, "result": result})
@@ -289,7 +313,7 @@ if exp and exp["for"] == baseline:
             st.caption("⚠️ " + exp["notice"])
 
 # ---- Save scenarios ----
-st.subheader("6. Save this scenario")
+st.subheader("6. Save this scenario", anchor="saved")
 limit, used = account["scenario_limit"], account["scenario_count"]
 at_limit = limit is not None and used >= limit
 if premium:
@@ -319,15 +343,136 @@ if saved_list:
     for s in saved_list:
         i = s["inputs"]
         row = st.container(border=True)
-        n, details, delete = row.columns([2, 5, 1], vertical_alignment="center")
+        n, details, test, delete = row.columns([2, 5, 1.6, 0.7], vertical_alignment="center")
         n.markdown(f"**{s['name']}**")
         details.caption(f"Age {i['current_age']} → retire at {i['retirement_age']} · "
                         f"saving {i['contribution_rate'] * 100:.0f}% of "
                         f"{money(i['annual_salary'])} · goal {money(i['retirement_goal'])}")
+        test.button("📊 Market test", key=f"mkt_{s['id']}", width="stretch",
+                    help="Compare this scenario against market cycles (section 7)",
+                    on_click=lambda sid=s["id"]: st.session_state.update(market_pick=sid))
         if delete.button("🗑️", key=f"del_{s['id']}", help="Delete this scenario"):
             api("DELETE", f"/scenarios/{s['id']}")
             st.rerun()
 elif err:
+    st.error(err)
+
+# ---- Market cycle test ----
+# How would a scenario do if the market averaged X% a year for the next 5 or
+# 10 years? After the cycle, the scenario's own expected return resumes.
+
+@st.cache_data(show_spinner=False)
+def market_history():
+    r = client.get("/market-history")
+    r.raise_for_status()
+    return r.json()
+
+
+def pct(x: float) -> str:
+    return f"{x:+.1f}%".replace("+0.0%", "0.0%")
+
+
+def signed_money(x: float) -> str:
+    # Plain "-" so Streamlit shows a red down arrow for losses
+    return f"{'-' if x < 0 else '+'}${abs(x):,.0f}"
+
+
+def nudge(step: float):
+    st.session_state.mkt_return = round(
+        min(max(st.session_state.mkt_return + step, MKT_MIN), MKT_MAX), 1)
+
+
+def apply_preset():
+    pick = st.session_state.get("mkt_preset")
+    if pick is not None:
+        st.session_state.mkt_return = float(pick)
+    st.session_state.mkt_preset = None  # so the same preset can be picked again
+
+
+st.subheader("7. Compare to market cycles", anchor="market-test")
+hist = market_history()
+MKT_MIN, MKT_MAX = hist["slider"]["min"], hist["slider"]["max"]
+st.session_state.setdefault("mkt_return", 0.0)
+st.session_state.setdefault("market_pick", "current")
+
+options = {"current": "Current plan (sidebar inputs)"}
+options.update({sc["id"]: f"Saved: {sc['name']}" for sc in (saved_list or [])})
+if st.session_state.market_pick not in options:  # e.g. the scenario was deleted
+    st.session_state.market_pick = "current"
+
+m1, m2 = st.columns([3, 2])
+pick = m1.selectbox("Scenario to test", list(options), format_func=options.get, key="market_pick")
+cycle = m2.segmented_control("Market cycle length", [5, 10], default=10, required=True,
+                             format_func=lambda y: f"{y} years", key="mkt_cycle") or 10
+test_inputs = baseline if pick == "current" else next(sc["inputs"] for sc in saved_list
+                                                      if sc["id"] == pick)
+
+stats = hist["cycles"][str(cycle)]
+st.caption(f"Pick the market's **average yearly return over the next {cycle} years**. "
+           f"After the cycle, the scenario's own expected return "
+           f"({test_inputs['annual_return'] * 100:.1f}%) resumes. Since 1928 the S&P 500 has "
+           f"averaged {hist['long_run_average']}%/yr; across {stats['count']} past {cycle}-year "
+           f"cycles the worst was {pct(stats['worst']['return'])}/yr ({stats['worst']['label']}), "
+           f"the best {pct(stats['best']['return'])}/yr ({stats['best']['label']}), and "
+           f"{stats['share_negative']}% were negative.")
+
+minus, slider_col, plus = st.columns([0.6, 10, 0.6], vertical_alignment="bottom")
+minus.button("➖", on_click=nudge, args=(-1,), help="1% lower", key="mkt_minus", width="stretch")
+plus.button("➕", on_click=nudge, args=(1,), help="1% higher", key="mkt_plus", width="stretch")
+market_pct = slider_col.slider(
+    f"Market average per year during the {cycle}-year cycle",
+    float(MKT_MIN), float(MKT_MAX), step=0.1, format="%+.1f%%", key="mkt_return")
+
+st.pills("Past cycles", [p["return"] for p in stats["presets"]],
+         format_func=lambda r: f"{pct(r)} · " + next(p["label"] for p in stats["presets"]
+                                                    if p["return"] == r),
+         key="mkt_preset", on_change=apply_preset,
+         help="Set the slider to what the market actually averaged in a past cycle")
+
+res, err = api("POST", "/market-cycle", {"inputs": test_inputs,
+                                         "market_return": market_pct / 100, "cycle_years": cycle})
+if res:
+    end, ret = res["at_cycle_end"], res["at_retirement"]
+    k1, k2, k3 = st.columns(3)
+    k1.metric(f"At age {res['cycle_end_age']} (end of cycle)", f"${end['market']:,.0f}",
+              delta=signed_money(end["difference"]) + " vs. plan",
+              delta_color="normal")
+    k2.metric(f"At retirement (age {test_inputs['retirement_age']})", f"${ret['market']:,.0f}",
+              delta=signed_money(ret["difference"]) + " vs. plan",
+              delta_color="normal")
+    goal_gap = res["market"]["gap"]
+    k3.metric("Versus goal", f"${abs(goal_gap):,.0f}",
+              delta="Surplus" if goal_gap <= 0 else "Short of goal",
+              delta_color="normal" if goal_gap <= 0 else "inverse")
+    if res["cycle_years"] < cycle:
+        st.caption(f"Only {res['cycle_years']} years until retirement, so the cycle is shortened.")
+
+    chart = pd.DataFrame({
+        "Plan's expected return": pd.Series({r["age"]: r["balance"] for r in res["plan"]["yearly"]}),
+        f"Market {pct(market_pct)}/yr for {res['cycle_years']} yrs":
+            pd.Series({r["age"]: r["balance"] for r in res["market"]["yearly"]}),
+    })
+    st.line_chart(chart, color=["#1b5e20", "#c0a020"])
+
+    # Quick side-by-side: -10%, 0%, +10% and the typical past cycle
+    rows = []
+    for label, r in (("Market −10%/yr", -10.0), ("Market 0%/yr", 0.0),
+                     ("Market +10%/yr", 10.0), (f"Typical past cycle ({pct(stats['median'])}/yr)",
+                                                stats["median"])):
+        q, _ = api("POST", "/market-cycle", {"inputs": test_inputs, "market_return": r / 100,
+                                             "cycle_years": cycle})
+        if q:
+            rows.append({"Scenario": label,
+                         f"Balance at age {q['cycle_end_age']}": f"${q['at_cycle_end']['market']:,.0f}",
+                         "Balance at retirement": f"${q['at_retirement']['market']:,.0f}",
+                         "vs. goal": ("✅ " if q["market"]["on_track"] else "⚠️ ")
+                                     + f"${abs(q['market']['gap']):,.0f} "
+                                     + ("surplus" if q["market"]["on_track"] else "short")})
+    st.markdown(f"**Quick comparison over a {cycle}-year cycle**")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("Source: " + hist["source"] + ". Past returns don't predict future returns. "
+               "Educational only, not financial advice.")
+else:
     st.error(err)
 
 # ---- Ask RetireWise: floating chat widget ----
