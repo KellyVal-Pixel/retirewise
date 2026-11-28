@@ -2,13 +2,14 @@
 
 Uses PostgreSQL when DATABASE_URL is set, e.g.
     postgresql+psycopg2://user:password@localhost:5432/retirewise
+    (or a Supabase "Session pooler" connection string)
 and falls back to a local SQLite file so the prototype runs with zero setup.
 """
 import os
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, create_engine
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, create_engine, text
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 load_dotenv()
@@ -19,9 +20,18 @@ DATABASE_URL = os.getenv("DATABASE_URL") or "sqlite:///./retirewise.db"
 for prefix in ("postgres://", "postgresql://"):
     if DATABASE_URL.startswith(prefix):
         DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len(prefix):]
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+if IS_SQLITE:
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,   # replace connections the server closed (e.g. while the app slept)
+        pool_recycle=300,     # and don't keep any connection longer than 5 minutes
+        pool_size=3,          # stay well under hosted databases' connection limits
+        max_overflow=2,
+    )
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 Base = declarative_base()
 
@@ -67,6 +77,13 @@ class Scenario(Base):
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "postgresql":
+        # Supabase publishes tables in the "public" schema through its web API.
+        # Row Level Security with no policies blocks that API from reading them,
+        # while this app (which connects as the tables' owner) is unaffected.
+        with engine.begin() as conn:
+            for table in Base.metadata.sorted_tables:
+                conn.execute(text(f'ALTER TABLE "{table.name}" ENABLE ROW LEVEL SECURITY'))
 
 
 def get_db():

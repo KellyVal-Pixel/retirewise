@@ -363,10 +363,29 @@ Every push to `main` updates the app automatically.
 - **Private repo → private app.** Invite teammates with the **Share** button
   (top right of the app) by email; they sign in with Google or an emailed link. Your
   account can have only one private app at a time.
-- **Accounts and saved scenarios** are kept in a temporary SQLite file on Streamlit's
-  servers and **disappear when the app restarts or goes to sleep**, so people may need
-  to sign up again. Fine for demos; for lasting accounts, add a hosted PostgreSQL
-  database's address as a `DATABASE_URL` secret.
+- **Accounts and saved scenarios:** without a `DATABASE_URL` secret they're kept in a
+  temporary SQLite file that **disappears when the app restarts or goes to sleep**. To
+  keep them, connect Supabase (below).
+
+### Keep accounts permanently with Supabase (free)
+
+1. In your Supabase project, click **Connect** (top of the dashboard) and choose
+   **Session pooler**. Copy the connection string. It looks like
+   `postgresql://postgres.<project-ref>:[YOUR-PASSWORD]@aws-<n>-<region>.pooler.supabase.com:5432/postgres`.
+   Use the Session pooler, not "Direct connection": the direct one needs IPv6.
+2. Replace `[YOUR-PASSWORD]` with your **database password** (not your GitHub or Supabase
+   login). Forgot it? Use **Reset database password** in the same dialog. If the password
+   contains characters like `@ # ? & /` or spaces, reset it to letters and numbers only.
+3. In Streamlit: **Manage app → ⋮ → Settings → Secrets**, add at the top:
+   `DATABASE_URL = "postgresql://postgres.<project-ref>:<password>@aws-...:5432/postgres"`
+   and **Save**, then **Reboot app**.
+4. Create an account in the app. It now appears in Supabase under **Table Editor → users**
+   (with the password stored only as a hash) and survives sleeps and redeploys.
+
+The app creates its tables on first start and turns on **Row Level Security** for them,
+so Supabase's public web API (the `anon` key) can't read accounts. The app itself
+connects as the database owner and isn't affected. Docker keeps using its own local
+PostgreSQL, so local test accounts stay separate from the cloud app's.
 - Apps sleep after a period with no visitors; anyone opening the link can wake it.
 
 ## Deploy to Render (public URL)
